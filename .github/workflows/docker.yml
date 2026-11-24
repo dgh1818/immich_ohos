@@ -45,6 +45,7 @@ jobs:
             server:
               - 'server/**'
               - 'openapi/**'
+              - 'native/**'
               - 'web/**'
               - 'i18n/**'
             machine-learning:
