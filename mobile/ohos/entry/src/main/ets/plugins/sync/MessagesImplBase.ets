@@ -289,8 +289,11 @@ async function getAssetsForAlbumTask(
     }
     let photoFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined = undefined;
 
+    const predicatesPhoto: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
+    if (updatedTimeCond != undefined) {
+      predicatesPhoto.greaterThanOrEqualTo(photoAccessHelper.PhotoKeys.CHANGE_TIME, updatedTimeCond * 1000);
+    }
     if (deviceInfo.sdkApiVersion == 22 && ownerAlbumId !== null) {
-      const predicatesPhoto: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
       predicatesPhoto.equalTo(ownerAlbumIdKey, ownerAlbumId);
       const photoFetchOptions: photoAccessHelper.FetchOptions = {
         fetchColumns: assetForAlbumfetchColumns,
@@ -331,7 +334,6 @@ async function getAssetsForAlbumTask(
         return results;
       }
 
-      const predicatesPhoto: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
       const photoFetchOptions: photoAccessHelper.FetchOptions = {
         fetchColumns: assetForAlbumfetchColumns,
         predicates: predicatesPhoto
@@ -348,13 +350,6 @@ async function getAssetsForAlbumTask(
       const position = currentAsset.get(photoAccessHelper.PhotoKeys.POSITION) as photoAccessHelper.PositionType;
       if (position == photoAccessHelper.PositionType.CLOUD) {
         continue;
-      }
-
-      if (updatedTimeCond != undefined) {
-        const timeModified = currentAsset.get(photoAccessHelper.PhotoKeys.DATE_MODIFIED).valueOf() as number;
-        if (timeModified < updatedTimeCond) {
-          continue;
-        }
       }
 
       const id = currentAsset.uri;
@@ -667,10 +662,10 @@ export class MessagesImplBase extends NativeSyncApiOhos {
     let predicates: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
     //predicates.orderByAsc(photoAccessHelper.AlbumKeys.URI);
     let fetchOptions: photoAccessHelper.FetchOptions = {
-      fetchColumns: [],
+      fetchColumns: [photoAccessHelper.AlbumKeys.CHANGE_TIME],
       predicates: predicates
     };
-    const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
+    let phAccessHelper: photoAccessHelper.PhotoAccessHelper;
 
     //let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album>;
 
@@ -681,16 +676,17 @@ export class MessagesImplBase extends NativeSyncApiOhos {
     let assets_update_map: Map<number, number|undefined> = new Map();
 
     try {
+      phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
       let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY);
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
       let fetchResult_sysytem: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY);
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
 
       let fetchResult_application: photoAccessHelper.FetchResult<photoAccessHelper.Album>|undefined = undefined;
 
       if(deviceInfo.sdkApiVersion >= 23) {
         fetchResult_application =
-          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY);
+          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
       }
 
 
@@ -732,6 +728,8 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       }
     } catch (e) {
       console.error('getAlbums', e);
+      result.error(new FlutterError('get-albums-failed', 'PhotoAccessHelper', String(e)));
+      return;
     }
     let iter: number = 0;
     //let sortedMap = this.sortMapByValue(assets_count_map);
@@ -764,7 +762,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       }
 
 
-      const updatedAt = deviceInfo.sdkApiVersion >= 23 ? entry.changeTime ?? -1 : -1;
+      const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
       const isCloud: boolean = false;
       const assetCount = entry.count ?? 0;
 
@@ -785,7 +783,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
 
       const path = entry.albumUri ?? '';
       let name = entry.albumName ?? '';
-      const updatedAt = (deviceInfo.sdkApiVersion >= 23 && entry.changeTime !== undefined) ? entry.changeTime : -1;
+      const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
       const isCloud: boolean = false;
       const assetCount = entry.count ?? 0;
 
@@ -806,7 +804,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
 
       const path = entry.albumUri ?? '';
       let name = entry.albumName ?? '';
-      const updatedAt = (deviceInfo.sdkApiVersion >= 23 && entry.changeTime !== undefined) ? entry.changeTime : -1;
+      const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
       const isCloud: boolean = false;
       const assetCount = entry.count ?? 0;
 
@@ -1000,7 +998,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
 
         let predicates: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
         if(deviceInfo.sdkApiVersion >= 23) {
-          predicates.greaterThan(photoAccessHelper.PhotoKeys.CHANGE_TIME,timestamp)
+          predicates.greaterThanOrEqualTo(photoAccessHelper.PhotoKeys.CHANGE_TIME, timestamp * 1000)
         }
 
         let getAssetsCountetchOptions: photoAccessHelper.FetchOptions = {
