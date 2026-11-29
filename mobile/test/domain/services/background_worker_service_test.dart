@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/data/data_controller.dart';
@@ -34,6 +35,8 @@ class MockHashService extends Mock implements HashService {}
 
 void main() {
   late BackgroundWorkerBgService sut;
+  late MockLocalSyncService mockLocalSyncService;
+  late MockHashService mockHashService;
   late MockSyncStreamService mockRemoteSyncService;
   late MockBackgroundUploadService mockBackgroundUploadService;
   late Drift db;
@@ -53,8 +56,8 @@ void main() {
   });
 
   setUp(() {
-    final mockLocalSyncService = MockLocalSyncService();
-    final mockHashService = MockHashService();
+    mockLocalSyncService = MockLocalSyncService();
+    mockHashService = MockHashService();
     final mockUserService = MockUserService();
     mockRemoteSyncService = MockSyncStreamService();
     mockBackgroundUploadService = MockBackgroundUploadService();
@@ -63,6 +66,8 @@ void main() {
     when(() => mockHashService.hashAssets()).thenAnswer((_) async {});
     when(() => mockUserService.tryGetMyUser()).thenReturn(UserStub.admin);
     when(() => mockUserService.watchMyUser()).thenAnswer((_) => const Stream.empty());
+    when(() => mockBackgroundUploadService.taskStatusStream).thenAnswer((_) => const Stream.empty());
+    when(() => mockBackgroundUploadService.taskProgressStream).thenAnswer((_) => const Stream.empty());
     when(() => mockBackgroundUploadService.getActiveTasks(kBackupGroup)).thenAnswer((_) async => []);
     when(() => mockBackgroundUploadService.uploadBackupCandidates(any())).thenAnswer((_) async {});
     when(() => mockBackgroundUploadService.resume()).thenAnswer((_) async {});
@@ -82,6 +87,50 @@ void main() {
   });
 
   group('onIosUpload', () {
+    test('OHOS indexes and hashes new photos in the same wake and waits for the final upload', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = TargetPlatform.iOS);
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      for (final method in ['lock', 'unlock']) {
+        final channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.immich_mobile.BackgroundWorkerLockApi.$method.backupUpload',
+          const StandardMessageCodec(),
+        );
+        messenger.setMockDecodedMessageHandler(channel, (_) async => [null]);
+        addTearDown(() => messenger.setMockDecodedMessageHandler(channel, null));
+      }
+      final local = Completer<void>();
+      final hash = Completer<void>();
+      final tasks = <Task>[];
+      var pendingLivePhoto = true;
+      var finished = false;
+      when(() => mockRemoteSyncService.sync()).thenAnswer((_) async => true);
+      when(() => mockLocalSyncService.sync()).thenAnswer((_) => local.future);
+      when(() => mockHashService.hashAssets()).thenAnswer((_) => hash.future);
+      when(() => mockBackgroundUploadService.getActiveTasks(kBackupLivePhotoGroup)).thenAnswer((_) async => tasks);
+      when(() => mockBackgroundUploadService.hasPendingLivePhotos).thenAnswer((_) => pendingLivePhoto);
+      final upload = sut.onIosUpload(true, 20).whenComplete(() => finished = true);
+      await pumpEventQueue();
+      verifyNever(() => mockHashService.hashAssets());
+      local.complete();
+      await pumpEventQueue();
+      verify(() => mockHashService.hashAssets()).called(1);
+      verifyNever(() => mockBackgroundUploadService.uploadBackupCandidates(any()));
+      hash.complete();
+      await pumpEventQueue();
+      verify(() => mockBackgroundUploadService.uploadBackupCandidates(UserStub.admin.id)).called(1);
+      await untilCalled(() => mockBackgroundUploadService.hasPendingLivePhotos);
+      expect(finished, isFalse);
+      tasks.add(UploadTask(url: 'https://example.invalid', filename: 'still.jpg', group: kBackupLivePhotoGroup));
+      pendingLivePhoto = false;
+      clearInteractions(mockBackgroundUploadService);
+      await untilCalled(() => mockBackgroundUploadService.getActiveTasks(kBackupLivePhotoGroup));
+      await pumpEventQueue();
+      expect(finished, isFalse);
+      tasks.clear();
+      await upload;
+    });
+
     test('lists a new batch only after the remote sync finished', () async {
       final remoteSync = Completer<bool>();
       when(() => mockRemoteSyncService.sync()).thenAnswer((_) => remoteSync.future);

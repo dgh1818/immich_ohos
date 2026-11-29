@@ -12,9 +12,10 @@ import fs from '@ohos.file.fs';
 import { uri, taskpool } from '@kit.ArkTS';
 import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import lazy { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { BackgroundWorkerLog } from '../../WorkSchedulerExtension/BackgroundWorkerLog';
+import { BackupUploadLock } from '../Background/BackgroundEngineLock';
 
 import util from '@ohos.util';
 import { vibrator } from '@kit.SensorServiceKit';
@@ -890,13 +891,11 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       result.success([]);
       return;
     }
-    let atManager = abilityAccessCtrl.createAtManager();
-    await atManager.requestPermissionsFromUser(this.ctx, ["ohos.permission.MEDIA_LOCATION","ohos.permission.READ_IMAGEVIDEO","ohos.permission.WRITE_IMAGEVIDEO"]).then((data) => {
-      //console.info("data permissions:" + data.permissions);
-
-    }).catch((err: BusinessError) => {
-      console.error(`code: ${err.code}, message: ${err.message}`);
-    })
+    if (this.isUiContext(this.ctx)) {
+      await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.ctx,
+        ["ohos.permission.MEDIA_LOCATION","ohos.permission.READ_IMAGEVIDEO","ohos.permission.WRITE_IMAGEVIDEO"])
+        .catch((err: BusinessError) => console.error(`code: ${err.code}, message: ${err.message}`));
+    }
     try {
       const sendableCtx = sendableContextManager.convertFromContext(this.ctx);
       const task = new taskpool.Task(getAssetIdsForAlbumTask, sendableCtx, albumPath);
@@ -914,13 +913,11 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       result.success(0);
       return;
     }
-    let atManager = abilityAccessCtrl.createAtManager();
-    await atManager.requestPermissionsFromUser(this.ctx, ["ohos.permission.MEDIA_LOCATION","ohos.permission.READ_IMAGEVIDEO","ohos.permission.WRITE_IMAGEVIDEO"]).then((data) => {
-      //console.info("data permissions:" + data.permissions);
-
-    }).catch((err: BusinessError) => {
-      console.error(`code: ${err.code}, message: ${err.message}`);
-    })
+    if (this.isUiContext(this.ctx)) {
+      await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.ctx,
+        ["ohos.permission.MEDIA_LOCATION","ohos.permission.READ_IMAGEVIDEO","ohos.permission.WRITE_IMAGEVIDEO"])
+        .catch((err: BusinessError) => console.error(`code: ${err.code}, message: ${err.message}`));
+    }
     const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
 
     let assetsCountfetchColumns: string[] = [
@@ -1237,6 +1234,18 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       return;
     }
 
+    // Hashing can finish while the foreground engine is still uploading directly.
+    let lock: fs.File | undefined;
+    try {
+      lock = BackupUploadLock.tryLock(this.ctx);
+    } catch (error) {
+      result.error(new FlutterError('BACKGROUND_TRANSFER_STOP_FAILED', 'BackgroundTaskError', String(error)));
+      return;
+    }
+    if (!lock) {
+      result.success();
+      return;
+    }
     BackgroundWorkerLog.info(`stopBackgroundTransfer requested, notificationId=${this.liveNotificationId}`);
 
     try {
@@ -1258,6 +1267,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       result.error(new FlutterError('BACKGROUND_TRANSFER_STOP_FAILED', 'BackgroundTaskError', err.message));
       return;
     } finally {
+      fs.closeSync(lock);
       this.liveNotificationId = -1;
       this.lastLiveNotificationUpdatedAt = 0;
       this.continuousTaskId = 0;

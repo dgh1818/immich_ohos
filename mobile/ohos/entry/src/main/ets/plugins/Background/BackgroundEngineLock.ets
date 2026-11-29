@@ -1,4 +1,6 @@
-import { BackgroundWorkerLockApi } from './BackgroundWorkerLock.g';
+import { BackgroundWorkerLockApi, FlutterError } from './BackgroundWorkerLock.g';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { preferences } from '@kit.ArkData';
 import { workScheduler } from '@kit.BackgroundTasksKit';
 import { BackgroundWorkerApiImpl } from '../../WorkSchedulerExtension/BackgroundWorkerApiImpl';
@@ -27,14 +29,57 @@ class BackgroundWorkerPreferences {
   }
 }
 
-class BackgroundEngineLock extends BackgroundWorkerLockApi implements FlutterPlugin{
-  private ctx: Context;
-  private static engineCount = 0;
-  private pluginHelper: ImmichPlugin = new ImmichPlugin();
+export class BackupUploadLock extends BackgroundWorkerLockApi {
+  private readonly ctx: Context;
+  private file?: fs.File;
 
   constructor(ctx: Context) {
     super();
     this.ctx = ctx;
+  }
+
+  static tryLock(ctx: Context): fs.File | undefined {
+    const path = ctx.getApplicationContext().filesDir + '/immich-backup-upload.lock';
+    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+    try {
+      file.tryLock(true);
+      return file;
+    } catch (error) {
+      fs.closeSync(file);
+      const code = (error as BusinessError).code;
+      if (code === 13900034 || code === 13900010) { // EWOULDBLOCK / EAGAIN
+        return undefined;
+      }
+      throw new FlutterError('backup-lock-failed', 'BackupUploadLock', String(error));
+    }
+  }
+
+  override lock(): void {
+    const file = BackupUploadLock.tryLock(this.ctx);
+    if (!file) {
+      throw new FlutterError('backup-busy', 'BackupUploadLock', 'Another backup holds the lock');
+    }
+    this.file = file;
+  }
+
+  override unlock(): void {
+    if (this.file) {
+      fs.closeSync(this.file);
+      this.file = undefined;
+    }
+  }
+}
+
+class BackgroundEngineLock extends BackgroundWorkerLockApi implements FlutterPlugin{
+  private ctx: Context;
+  private static engineCount = 0;
+  private pluginHelper: ImmichPlugin = new ImmichPlugin();
+  private readonly backupUploadLock: BackupUploadLock;
+
+  constructor(ctx: Context) {
+    super();
+    this.ctx = ctx;
+    this.backupUploadLock = new BackupUploadLock(ctx);
   }
 
   private checkAndEnforceBackgroundLock() {
@@ -66,16 +111,19 @@ class BackgroundEngineLock extends BackgroundWorkerLockApi implements FlutterPlu
   }
 
   onAttachedToEngine(binding: FlutterPluginBinding): void {
+    BackgroundWorkerLockApi.setup(binding.getBinaryMessenger(), this.backupUploadLock, 'backupUpload');
     this.pluginHelper.onAttachedToEngine(binding);
     BackgroundEngineLock.onEngineAttached(binding.getApplicationContext());
   }
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
+    this.backupUploadLock.unlock();
     this.pluginHelper.onDetachedFromEngine(binding);
     BackgroundEngineLock.onEngineDetached();
   }
 
   public detachFromEngine(): void {
+    this.backupUploadLock.unlock();
     this.pluginHelper.detachFromEngine();
   }
 

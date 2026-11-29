@@ -41,7 +41,9 @@ class HashService {
        _batchSize = batchSize ?? kBatchHashFileLimit {
     // Stop the in-flight native hash call promptly on cancellation; the loops
     // below also observe [isCancelled] to bail between batches.
-    unawaited(_cancellation?.future.then((_) => _nativeSyncApi.cancelHashing().onError(_log.warning)));
+    if (!Platform.isOhos) {
+      unawaited(_cancellation?.future.then((_) => _nativeSyncApi.cancelHashing().onError(_log.warning)));
+    }
   }
 
   bool get isCancelled => (_cancelChecker?.call() ?? false) || (_cancellation?.isCompleted ?? false);
@@ -52,9 +54,29 @@ class HashService {
   Future<void> hashAssets() async {
     _startedBackgroundTransfer = false;
     _log.info("Starting hashing of assets");
-    unawaited(WakelockPlus.enable());
+    final isOhos = Platform.isOhos;
+    var hashingActive = true;
+    Future<void>? cancelHashing;
+    if (isOhos) {
+      unawaited(
+        _cancellation?.future.then((_) {
+          if (hashingActive) {
+            cancelHashing = Future<void>.sync(_nativeSyncApi.cancelHashing).onError(_log.warning);
+          }
+        }),
+      );
+    } else {
+      unawaited(WakelockPlus.enable());
+    }
     final Stopwatch stopwatch = Stopwatch()..start();
     try {
+      if (isOhos) {
+        try {
+          await WakelockPlus.enable();
+        } catch (error, stack) {
+          _log.warning('Failed to enable OHOS wakelock for hashing', error, stack);
+        }
+      }
       // Migrate hashes from cloud ID to local ID so we don't have to re-hash them
       await _localAssetRepository.reconcileHashesFromCloudId();
 
@@ -106,7 +128,18 @@ class HashService {
     } catch (e, s) {
       _log.severe("Error during hashing", e, s);
     } finally {
-      unawaited(WakelockPlus.disable());
+      if (isOhos) {
+        // Close the cancellation window before cleanup can yield.
+        hashingActive = false;
+        await cancelHashing;
+        try {
+          await WakelockPlus.disable();
+        } catch (error, stack) {
+          _log.warning('Failed to disable OHOS wakelock after hashing', error, stack);
+        }
+      } else {
+        unawaited(WakelockPlus.disable());
+      }
       stopwatch.stop();
       _log.info("Hashing took - ${stopwatch.elapsedMilliseconds}ms");
       if (_startedBackgroundTransfer && Platform.isOhos) {
@@ -120,24 +153,22 @@ class HashService {
             _log.warning('Failed to stop OHOS DATA_TRANSFER long-running task after hashing', error, stack);
           }
         } else {
-          unawaited(() async {
-            await Future<void>.delayed(const Duration(milliseconds: 300));
-            try {
-              final backupTasks = await FileDownloader().allTasks(group: kBackupGroup);
-              final livePhotoTasks = await FileDownloader().allTasks(group: kBackupLivePhotoGroup);
-              if (backupTasks.isEmpty && livePhotoTasks.isEmpty) {
-                await _nativeSyncApi.stopBackgroundTransfer();
-                _log.info('Stopped OHOS DATA_TRANSFER task after confirming there are no active upload tasks');
-              }
-            } catch (error, stack) {
-              // Ignore cleanup failures on OHOS.
-              _log.warning(
-                'Failed while checking active uploads/stopping OHOS DATA_TRANSFER task after hashing',
-                error,
-                stack,
-              );
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          try {
+            final backupTasks = await FileDownloader().allTasks(group: kBackupGroup);
+            final livePhotoTasks = await FileDownloader().allTasks(group: kBackupLivePhotoGroup);
+            if (backupTasks.isEmpty && livePhotoTasks.isEmpty) {
+              await _nativeSyncApi.stopBackgroundTransfer();
+              _log.info('Stopped OHOS DATA_TRANSFER task after confirming there are no active upload tasks');
             }
-          }());
+          } catch (error, stack) {
+            // Ignore cleanup failures on OHOS.
+            _log.warning(
+              'Failed while checking active uploads/stopping OHOS DATA_TRANSFER task after hashing',
+              error,
+              stack,
+            );
+          }
         }
       }
     }

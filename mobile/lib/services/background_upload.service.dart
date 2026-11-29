@@ -115,6 +115,8 @@ class BackgroundUploadService {
   Stream<TaskProgressUpdate> get taskProgressStream => _taskProgressController.stream;
 
   bool shouldAbortQueuingTasks = false;
+  int _pendingLivePhotos = 0;
+  bool get hasPendingLivePhotos => _pendingLivePhotos != 0;
 
   void _onTaskProgressCallback(TaskProgressUpdate update) {
     if (!_taskProgressController.isClosed) {
@@ -260,6 +262,7 @@ class BackgroundUploadService {
   }
 
   Future<void> _handleLivePhoto(TaskStatusUpdate update) async {
+    _pendingLivePhotos++;
     try {
       if (update.task.metaData.isEmpty || update.task.metaData == '') {
         return;
@@ -289,6 +292,8 @@ class BackgroundUploadService {
       await enqueueTasks([uploadTask]);
     } catch (error, stackTrace) {
       dPrint(() => "Error handling live photo upload task: $error $stackTrace");
+    } finally {
+      _pendingLivePhotos--;
     }
   }
 

@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/providers/backup/backup.provider.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
@@ -13,6 +16,7 @@ class MockForegroundUploadService extends Mock implements ForegroundUploadServic
 class MockBackgroundUploadService extends Mock implements BackgroundUploadService {}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late MockForegroundUploadService foregroundUploadService;
   late MockBackgroundUploadService backgroundUploadService;
   late BackupNotifier notifier;
@@ -25,6 +29,8 @@ void main() {
   setUp(() {
     foregroundUploadService = MockForegroundUploadService();
     backgroundUploadService = MockBackgroundUploadService();
+    when(() => backgroundUploadService.taskStatusStream).thenAnswer((_) => const Stream.empty());
+    when(() => backgroundUploadService.taskProgressStream).thenAnswer((_) => const Stream.empty());
     notifier = BackupNotifier(foregroundUploadService, backgroundUploadService, UploadSpeedManager());
     addTearDown(() {
       if (notifier.mounted) {
@@ -50,6 +56,68 @@ void main() {
     await notifier.startForegroundBackup('user-1');
     return onSuccess!;
   }
+
+  test('OHOS hands off between foreground and scheduled backup without sending the same batch twice', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final worker = BackupNotifier(foregroundUploadService, backgroundUploadService, UploadSpeedManager());
+    addTearDown(worker.dispose);
+    var locked = false;
+    var transferStarts = 0;
+    final percentages = <double>[];
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    void mockNative(String method, List<Object?> Function(Object?) reply) {
+      final channel = BasicMessageChannel<Object?>(
+        'dev.flutter.pigeon.immich_mobile.$method',
+        const StandardMessageCodec(),
+      );
+      messenger.setMockDecodedMessageHandler(channel, (args) async => reply(args));
+      addTearDown(() => messenger.setMockDecodedMessageHandler(channel, null));
+    }
+
+    mockNative('BackgroundWorkerLockApi.lock.backupUpload', (_) {
+      if (locked) {
+        return ['backup-busy', null, null];
+      }
+      locked = true;
+      return [null];
+    });
+    mockNative('BackgroundWorkerLockApi.unlock.backupUpload', (_) {
+      locked = false;
+      return [null];
+    });
+    mockNative('NativeSyncApiOhos.startBackgroundTransfer', (_) => [++transferStarts]);
+    mockNative('NativeSyncApiOhos.stopBackgroundTransfer', (_) => [null]);
+    mockNative('NativeSyncApiOhos.updateBackgroundTransferProgress', (args) {
+      percentages.add((args! as List<Object?>).first! as double);
+      return [null];
+    });
+
+    mockCounts(total: 2, remainder: 2);
+    when(() => backgroundUploadService.getActiveTasks(any())).thenAnswer((_) async => []);
+    when(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks'))).thenAnswer((
+      call,
+    ) async {
+      await worker.startBackupWithURLSession('user-1', Future.value(true));
+      final callbacks = call.namedArguments[#callbacks] as UploadCallbacks;
+      callbacks.onProgress!('a', 'a.jpg', 80, 100);
+      callbacks.onProgress!('b', 'b.jpg', 10, 100);
+      callbacks.onSuccess!('a', 'remote-a');
+    });
+    await notifier.startForegroundBackup('user-1');
+    expect(percentages, [40.0, 45.0, closeTo(55.0, 1e-9)]);
+    expect(locked, isFalse);
+
+    when(() => backgroundUploadService.getActiveTasks(kBackupLivePhotoGroup)).thenAnswer(
+      (_) async => [UploadTask(url: 'https://example.invalid', filename: 'still.jpg', group: kBackupLivePhotoGroup)],
+    );
+    when(() => backgroundUploadService.resume()).thenAnswer((_) async {});
+    await worker.startBackupWithURLSession('user-1', Future.value(true));
+    verify(() => backgroundUploadService.resume()).called(1);
+    verifyNever(() => backgroundUploadService.uploadBackupCandidates(any()));
+    expect(transferStarts, 1);
+    expect(locked, isFalse);
+  });
 
   group('foreground backup counts', () {
     test('successes move one asset from remainder to backup', () async {

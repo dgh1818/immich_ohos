@@ -7,11 +7,10 @@ export class PeriodicWorker extends WorkSchedulerExtensionAbility {
     BackgroundWorkerLog.info(`PeriodicWorker triggered: workId=${workInfo.workId}, abilityName=${workInfo.abilityName}`);
     BackgroundWorkerApiImpl.enqueueBackgroundWorker();
     try {
-      workScheduler.stopWork(workInfo, false);
+      workScheduler.stopWork(BackgroundWorkerApiImpl.PERIODIC_WORKER_INFO, false);
       BackgroundWorkerLog.info('PeriodicWorker callback completed and work stopped');
     } catch (e) {
       BackgroundWorkerLog.error(`PeriodicWorker stopWork failed: ${String(e)}`);
-      throw new Error(`PeriodicWorker stopWork failed: ${String(e)}`);
     }
   }
 }

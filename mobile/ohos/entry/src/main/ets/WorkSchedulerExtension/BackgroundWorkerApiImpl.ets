@@ -10,6 +10,7 @@ import { BackgroundWorkerLog } from './BackgroundWorkerLog';
 
 export class BackgroundWorkerApiImpl extends BackgroundWorkerFgHostApi {
   private ctx?: common.ApplicationContext;
+  private registrationRevision: number = 0;
   static readonly TAG: string = "BackgroundWorkerApiImpl"
 
   constructor(context: common.ApplicationContext) {
@@ -19,8 +20,20 @@ export class BackgroundWorkerApiImpl extends BackgroundWorkerFgHostApi {
 
   override enable() {
     BackgroundWorkerLog.info('Background worker enable requested');
-    BackgroundWorkerApiImpl.enqueueMediaObserver(this.ctx!)
-    BackgroundWorkerApiImpl.enqueuePeriodicWorker(this.ctx!)
+    const revision = ++this.registrationRevision;
+    workScheduler.obtainAllWorks().then((works: workScheduler.WorkInfo[]) => {
+      if (revision !== this.registrationRevision) {
+        return;
+      }
+      const charging = new BackgroundWorkerPreferences(this.ctx!).getSettings().requiresCharging;
+      const registered = works.filter((work: workScheduler.WorkInfo) => (work.isCharging === true) === charging);
+      if (!registered.some((work: workScheduler.WorkInfo) => work.workId === BackgroundWorkerApiImpl.PERIODIC_WORKER_ID)) {
+        BackgroundWorkerApiImpl.enqueuePeriodicWorker(this.ctx!);
+      }
+      if (!registered.some((work: workScheduler.WorkInfo) => work.workId === BackgroundWorkerApiImpl.MediaObserver_WORKER_ID)) {
+        BackgroundWorkerApiImpl.enqueueMediaObserver(this.ctx!);
+      }
+    }).catch((error: BusinessError) => BackgroundWorkerLog.error(`Registering background work failed: ${error.message}`));
   }
 
   override saveNotificationMessage(title: string, body: string): void {
@@ -35,19 +48,19 @@ export class BackgroundWorkerApiImpl extends BackgroundWorkerFgHostApi {
       minimumDelaySeconds: settings.getMinimumDelaySeconds() ?? 0,
       requiresCharging: settings.getRequiresCharging() ?? false,
     });
-    BackgroundWorkerApiImpl.enqueueMediaObserver(this.ctx!);
-    BackgroundWorkerApiImpl.enqueuePeriodicWorker(this.ctx!);
+    this.enable();
   }
 
   override disable() {
     BackgroundWorkerLog.info('Background worker disable requested');
-    try {
-      workScheduler.stopWork(BackgroundWorkerApiImpl.MEDIAOBSERVER_WORKER_INFO, true)
-      workScheduler.stopWork(BackgroundWorkerApiImpl.BACKGROUND_WORKER_INFO, true);
-      workScheduler.stopWork(BackgroundWorkerApiImpl.PERIODIC_WORKER_INFO, true);
-      BackgroundWorkerLog.info('Cancelled background upload scheduler tasks');
-    }catch (e) {
-      BackgroundWorkerLog.warn(`Cancelling background upload scheduler tasks failed: ${String(e)}`);
+    ++this.registrationRevision;
+    for (const work of [BackgroundWorkerApiImpl.MEDIAOBSERVER_WORKER_INFO,
+      BackgroundWorkerApiImpl.BACKGROUND_WORKER_INFO, BackgroundWorkerApiImpl.PERIODIC_WORKER_INFO]) {
+      try {
+        workScheduler.stopWork(work, true);
+      } catch (e) {
+        BackgroundWorkerLog.warn(`Cancelling background workId=${work.workId} failed: ${String(e)}`);
+      }
     }
   }
 

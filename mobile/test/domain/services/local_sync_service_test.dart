@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
@@ -29,6 +31,16 @@ void main() {
   late MockPermissionRepository mockPermissionRepository;
   late MockNativeSyncApiOhos mockNativeSyncApi;
   late Drift db;
+
+  LocalSyncService createService([Completer<void>? cancellation]) => LocalSyncService(
+    localAlbumRepository: mockLocalAlbumRepository,
+    localAssetRepository: MockLocalAssetRepository(),
+    trashedLocalAssetRepository: mockTrashedLocalAssetRepository,
+    assetMediaRepository: mockAssetMediaRepository,
+    permissionRepository: mockPermissionRepository,
+    nativeSyncApi: mockNativeSyncApi,
+    cancellation: cancellation,
+  );
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -69,16 +81,76 @@ void main() {
       return ids;
     });
 
-    sut = LocalSyncService(
-      localAlbumRepository: mockLocalAlbumRepository,
-      trashedLocalAssetRepository: mockTrashedLocalAssetRepository,
-      assetMediaRepository: mockAssetMediaRepository,
-      permissionRepository: mockPermissionRepository,
-      nativeSyncApi: mockNativeSyncApi,
-    );
+    sut = createService();
 
     await Store.put(StoreKey.manageLocalMediaAndroid, false);
     when(() => mockPermissionRepository.hasManageMediaPermission()).thenAnswer((_) async => false);
+  });
+
+  group('LocalSyncService - OHOS cancellation', () {
+    late Completer<void> cancellation;
+
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = TargetPlatform.android);
+      cancellation = Completer<void>();
+      sut = createService(cancellation);
+
+      when(() => mockNativeSyncApi.getAlbums()).thenAnswer((_) async => []);
+      when(() => mockLocalAlbumRepository.getAll(sortBy: any(named: 'sortBy'))).thenAnswer((_) async => []);
+      when(() => mockNativeSyncApi.checkpointSync()).thenAnswer((_) async {});
+      when(() => mockNativeSyncApi.cancelSync()).thenAnswer((_) async {});
+    });
+
+    test('does not send cancelSync after sync completes', () async {
+      await sut.sync();
+      verify(() => mockNativeSyncApi.checkpointSync()).called(1);
+
+      cancellation.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      verifyNever(() => mockNativeSyncApi.cancelSync());
+    });
+
+    test('awaits the cancelSync reply before finishing an active full sync', () async {
+      final albumsRequested = Completer<void>();
+      final albums = Completer<List<PlatformAlbum>>();
+      final cancelRequested = Completer<void>();
+      final cancelReply = Completer<void>();
+      when(() => mockNativeSyncApi.getAlbums()).thenAnswer((_) {
+        albumsRequested.complete();
+        return albums.future;
+      });
+      when(() => mockNativeSyncApi.cancelSync()).thenAnswer((_) {
+        cancelRequested.complete();
+        return cancelReply.future;
+      });
+
+      var completed = false;
+      final sync = sut.sync(full: true).then((_) => completed = true);
+      await albumsRequested.future;
+      cancellation.complete();
+      await cancelRequested.future;
+      albums.complete([]);
+      await Future<void>.delayed(Duration.zero);
+
+      verify(() => mockNativeSyncApi.checkpointSync()).called(1);
+      expect(completed, isFalse);
+
+      cancelReply.complete();
+      await sync;
+      expect(completed, isTrue);
+      verify(() => mockNativeSyncApi.cancelSync()).called(1);
+    });
+
+    test('skips platform calls when already cancelled at entry', () async {
+      cancellation.complete();
+
+      await sut.sync();
+      await Future<void>.delayed(Duration.zero);
+
+      verifyZeroInteractions(mockNativeSyncApi);
+    });
   });
 
   group('LocalSyncService - syncTrashedAssets gating', () {

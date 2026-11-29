@@ -8,6 +8,7 @@ import {
   Reply,
 } from "@ohos/flutter_ohos";
 import { BackgroundWorkerBgHostApi, BackgroundWorkerFlutterApi } from "./BackgroundWorker.g";
+import { common } from '@kit.AbilityKit';
 import { BackgroundWorkerApiImpl } from "./BackgroundWorkerApiImpl";
 import { notificationManager } from '@kit.NotificationKit';
 import { DartEntrypoint } from '@ohos/flutter_ohos/src/main/ets/embedding/engine/dart/DartExecutor';
@@ -55,22 +56,7 @@ class BackgroundWorkerReply implements Reply<void> {
   }
 }
 
-class BackgroundWorkerUploadReply implements Reply<boolean> {
-  private readonly runId: number;
-
-  constructor(runId: number) {
-    this.runId = runId;
-  }
-
-  reply(needsRetry: boolean): void {
-    // onAndroidUpload returns whether Flutter needs the native worker to retry.
-    BackgroundWorkerLog.info(`Dart upload callback returned needsRetry=${needsRetry}`);
-    BackgroundWorker.completeRun(this.runId, needsRetry === false);
-  }
-}
-
-class BackgroundWorker extends WorkSchedulerExtensionAbility {
-  private ctx: Context = this.context.getApplicationContext();
+export default class BackgroundWorker extends WorkSchedulerExtensionAbility {
   /// The Flutter loader that loads the native Flutter library and resources.
   /// This must be initialized before starting the Flutter engine.
   private loader: FlutterLoader = FlutterInjector.getInstance().getFlutterLoader();
@@ -123,20 +109,20 @@ class BackgroundWorker extends WorkSchedulerExtensionAbility {
     BackgroundWorker.backgroundWorkerBgHostApiImpl?.complete(success);
   }
 
-  private registerPlugins(flutterEngine: FlutterEngine) {
+  private registerPlugins(flutterEngine: FlutterEngine, ctx: common.ApplicationContext) {
     BackgroundWorkerLog.info('Plugin registration started');
     // workScheduler cannot safely import UI/video plugins such as native_video_player
     // on HarmonyOS 6, so the background engine uses a dedicated registrant.
     BackgroundGeneratedPluginRegistrant.registerWith(flutterEngine);
     BackgroundWorkerLog.info('Generated background plugins registered');
     const messenger = flutterEngine.dartExecutor.getBinaryMessenger();
-    BackgroundWorker.nativeSyncApiImpl = new MessagesImplBase(this.ctx.getApplicationContext());
-    BackgroundWorker.localImageApiImpl = new LocalImagesImpl(this.ctx.getApplicationContext());
-    BackgroundWorker.remoteImageApiImpl = new RemoteImagesImpl(this.ctx.getApplicationContext());
-    const backgroundWorkerApiImpl = new BackgroundWorkerApiImpl(this.ctx.getApplicationContext());
-    const connectivityApiImpl = new ConnectivityApiImpl(this.ctx.getApplicationContext());
-    BackgroundWorker.backgroundEngineLock = new BackgroundEngineLock(this.ctx);
-    const networkApiImpl = new NetworkApiImpl(this.ctx.getApplicationContext());
+    BackgroundWorker.nativeSyncApiImpl = new MessagesImplBase(this.context);
+    BackgroundWorker.localImageApiImpl = new LocalImagesImpl(this.context);
+    BackgroundWorker.remoteImageApiImpl = new RemoteImagesImpl(ctx);
+    const backgroundWorkerApiImpl = new BackgroundWorkerApiImpl(ctx);
+    const connectivityApiImpl = new ConnectivityApiImpl(ctx);
+    BackgroundWorker.backgroundEngineLock = new BackgroundEngineLock(ctx);
+    const networkApiImpl = new NetworkApiImpl(ctx);
 
     NativeSyncApiOhos.setup(messenger, BackgroundWorker.nativeSyncApiImpl);
     BackgroundWorkerLog.info('Registered NativeSyncApiOhos');
@@ -182,12 +168,13 @@ class BackgroundWorker extends WorkSchedulerExtensionAbility {
     BackgroundWorker.clearStartupTimeout();
     BackgroundWorker.isComplete = false;
     BackgroundWorker.completionHandler = new Deferred<boolean>();
+    const ctx = this.context.getApplicationContext();
     BackgroundWorker.backgroundWorkerBgHostApiImpl = new BackgroundWorkerBgHostApiImpl(runId);
     BackgroundWorker.workerInfo = workInfo;
     BackgroundWorkerLog.info(`onWorkStart received workId=${workInfo.workId}, abilityName=${workInfo.abilityName}, runId=${runId}, hasRunToken=${BackgroundWorker.activeWorkToken !== undefined}`);
     BackgroundWorkerLog.info('Background worker run state initialized');
     try {
-      const notif = new BackgroundWorkerPreferences(this.ctx).getNotificationConfig();
+      const notif = new BackgroundWorkerPreferences(ctx).getNotificationConfig();
       BackgroundWorkerLog.info('Publishing background worker startup notification');
       BackgroundWorker.backgroundWorkerBgHostApiImpl?.showNotification(notif.title, notif.message);
     } catch (e) {
@@ -195,14 +182,14 @@ class BackgroundWorker extends WorkSchedulerExtensionAbility {
     }
     try {
       BackgroundWorkerLog.info('Constructing background FlutterEngine');
-      const engine = new FlutterEngine(this.ctx, null, null, null);
+      const engine = new FlutterEngine(ctx, null, null, null);
       BackgroundWorker.engine = engine;
       // FlutterEngine construction alone does not attach a native shell or create
       // its plugin registry. Match FlutterEngineGroup's init-before-run sequence.
       BackgroundWorkerLog.info('Calling FlutterEngine.init');
-      engine.init(this.ctx, null, false);
+      engine.init(ctx, null, false);
       BackgroundWorkerLog.info('FlutterEngine.init completed');
-      this.registerPlugins(engine);
+      this.registerPlugins(engine, ctx);
 
       const messenger = engine.dartExecutor.getBinaryMessenger();
       BackgroundWorkerLog.info('Creating Flutter/native background message channels');
@@ -282,6 +269,8 @@ class BackgroundWorker extends WorkSchedulerExtensionAbility {
 class BackgroundWorkerBgHostApiImpl extends BackgroundWorkerBgHostApi {
   private TAG = "BackgroundWorker";
   private readonly runId: number;
+  // WorkScheduler allows two minutes, including engine startup and teardown.
+  private readonly deadline = Date.now() + 110_000;
 
   constructor(runId: number) {
     super();
@@ -306,7 +295,8 @@ class BackgroundWorkerBgHostApiImpl extends BackgroundWorkerBgHostApi {
         throw new Error("Background Flutter API is unavailable after initialization");
       }
       BackgroundWorkerLog.info(`Dispatching Dart background upload callback for runId=${this.runId}`);
-      flutterApi.onAndroidUpload(20, new BackgroundWorkerUploadReply(this.runId));
+      const seconds = Math.max(1, Math.floor((this.deadline - Date.now()) / 1000));
+      flutterApi.onIosUpload(true, seconds, new BackgroundWorkerReply(this.runId, true));
     } catch (e) {
       BackgroundWorkerLog.error(`Failed to dispatch Dart background upload callback: ${String(e)}`);
       this.handleHostResult(false);
@@ -398,7 +388,7 @@ class BackgroundWorkerBgHostApiImpl extends BackgroundWorkerBgHostApi {
     const workerInfo = BackgroundWorker.workerInfo;
     if (workerInfo != undefined) {
       try {
-        workScheduler.stopWork(workerInfo, false);
+        workScheduler.stopWork(BackgroundWorkerApiImpl.BACKGROUND_WORKER_INFO, false);
         BackgroundWorkerLog.info(`Stopped WorkScheduler workId=${workerInfo.workId}`);
       } catch (e) {
         BackgroundWorkerLog.warn(`Stopping WorkScheduler workId=${workerInfo.workId} failed: ${String(e)}`);

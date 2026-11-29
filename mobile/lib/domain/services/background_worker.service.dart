@@ -269,12 +269,20 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       // batch waits for the remote sync. The single budget caps the
       // whole batch; no phase needs its own timeout.
       final remoteSync = _remoteSyncService.sync();
+      final localSync = _localSyncService.sync();
+      // The OHOS worker must index newly added files before hashing and selecting them for upload.
+      final hash = CurrentPlatform.isOhos
+          ? localSync.then((_) async {
+              if (!_cancellationToken.isCompleted) await _hashService.hashAssets();
+            })
+          : _hashService.hashAssets();
+      final ready = CurrentPlatform.isOhos ? hash.then((_) => remoteSync) : remoteSync;
       final all = Future.wait<dynamic>([
-        _localSyncService.sync(),
+        localSync,
         remoteSync,
-        _hashService.hashAssets(),
+        hash,
         _handleBackup(
-          remoteSync: remoteSync.then((ok) => ok && !_cancellationToken.isCompleted).catchError((_) => false),
+          remoteSync: ready.then((ok) => ok && !_cancellationToken.isCompleted).catchError((_) => false),
         ),
       ]);
       if (budget != null) {
@@ -423,7 +431,9 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
 
       if (CurrentPlatform.isIOS || CurrentPlatform.isOhos) {
         _logger.info('Starting URLSession-style background backup path for OHOS/iOS');
-        await _ref?.read(backupProvider.notifier).startBackupWithURLSession(currentUser.id, remoteSync);
+        await _ref
+            ?.read(backupProvider.notifier)
+            .startBackupWithURLSession(currentUser.id, remoteSync, _cancellationToken);
         _logger.info('URLSession-style background backup call returned');
         return false;
       }
@@ -507,6 +517,9 @@ Future<void> backgroundSyncNativeEntrypoint() async {
       shouldBufferLogs: false,
       disableStoreWatching: true,
     );
+    if (CurrentPlatform.isOhos) {
+      await apiService.updateHeaders();
+    }
     logger.info('Bootstrap.initDomain completed; Immich logging is ready');
     if (Logger.root.level.value > Level.INFO.value) {
       Logger.root.level = Level.INFO;

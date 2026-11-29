@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
@@ -10,6 +11,7 @@ import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/extensions/string_extensions.dart';
+import 'package:immich_mobile/platform/background_worker_lock_api.g.dart';
 import 'package:immich_mobile/platform/native_sync_api_ohos.g.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
@@ -96,9 +98,45 @@ class BackupNotifier extends StateNotifier<BackupState> {
 
   final _logger = Logger("BackupNotifier");
   static const String _ohosBackupTitle = '正在上传媒体';
+  static final _ohosUploadLock = BackgroundWorkerLockApi(messageChannelSuffix: 'backupUpload');
+  final _ohosUploadProgress = <String, double>{};
+
+  Future<List<Task>> _getActiveBackupTasks({bool includeLivePhotos = true}) async => [
+    ...await _backgroundUploadService.getActiveTasks(kBackupGroup),
+    if (includeLivePhotos) ...await _backgroundUploadService.getActiveTasks(kBackupLivePhotoGroup),
+  ];
+
+  Future<void> _withOhosUploadLock(Future<void> Function() upload, [Completer<void>? cancelToken]) async {
+    if (!CurrentPlatform.isOhos) {
+      return upload();
+    }
+    while (mounted && cancelToken?.isCompleted != true) {
+      try {
+        await _ohosUploadLock.lock();
+      } on PlatformException catch (error) {
+        if (error.code != 'backup-busy') {
+          rethrow;
+        }
+        // The scheduler can skip this run. The foreground waits for the active uploader.
+        if (cancelToken == null) {
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        continue;
+      }
+      try {
+        if (mounted && cancelToken?.isCompleted != true) {
+          await upload();
+        }
+      } finally {
+        await _ohosUploadLock.unlock();
+      }
+      return;
+    }
+  }
 
   Future<void> _startOhosBackgroundTransfer() async {
-    if (!Platform.isOhos) {
+    if (!CurrentPlatform.isOhos) {
       return;
     }
     _logger.info('Requesting OHOS DATA_TRANSFER long-running task');
@@ -121,22 +159,18 @@ class BackupNotifier extends StateNotifier<BackupState> {
     }
   }
 
-  Future<void> _stopOhosBackgroundTransfer({bool checkActiveTasks = true}) async {
-    if (!Platform.isOhos) {
+  Future<void> _stopOhosBackgroundTransfer() async {
+    if (!CurrentPlatform.isOhos || !mounted || _cancelToken != null) {
       return;
     }
     // HashService owns the continuous task while hashing is active.
     if (_ref?.read(syncStatusProvider).isHashing == true) {
       return;
     }
-    if (checkActiveTasks) {
-      final backupTasks = await _backgroundUploadService.getActiveTasks(kBackupGroup);
-      final livePhotoTasks = await _backgroundUploadService.getActiveTasks(kBackupLivePhotoGroup);
-      if (backupTasks.isNotEmpty || livePhotoTasks.isNotEmpty) {
+    try {
+      if ((await _getActiveBackupTasks()).isNotEmpty) {
         return;
       }
-    }
-    try {
       await _nativeSyncApi.stopBackgroundTransfer();
       _logger.info('OHOS DATA_TRANSFER long-running task stopped');
     } catch (error, stack) {
@@ -145,14 +179,24 @@ class BackupNotifier extends StateNotifier<BackupState> {
     }
   }
 
-  void _updateOhosBackgroundTransferProgress(double progressPercent, String filename) {
-    if (!Platform.isOhos) {
+  void _updateOhosBackgroundTransferProgress(String taskId, String filename, [double? progress]) {
+    if (!CurrentPlatform.isOhos) {
       return;
     }
-    try {
-      unawaited(_nativeSyncApi.updateBackgroundTransferProgress(progressPercent, _ohosBackupTitle, filename));
-    } catch (_) {
-      // Ignore progress failures on OHOS.
+    if (progress == null || progress < 0) {
+      _ohosUploadProgress.remove(taskId);
+    } else {
+      _ohosUploadProgress[taskId] = progress.clamp(0.0, 1.0);
+    }
+    final total = state.totalCount > 0 ? state.totalCount : state.backupCount + state.remainderCount;
+    if (total > 0) {
+      final assets = _ohosUploadProgress.values.fold(state.backupCount.toDouble(), (sum, value) => sum + value);
+      final percent = (assets * 100 / total).clamp(0.0, state.remainderCount > 0 ? 99.0 : 100.0);
+      unawaited(
+        _nativeSyncApi
+            .updateBackgroundTransferProgress(percent, _ohosBackupTitle, filename)
+            .catchError((Object error) => _logger.fine('Updating OHOS backup progress failed', error)),
+      );
     }
   }
 
@@ -162,29 +206,41 @@ class BackupNotifier extends StateNotifier<BackupState> {
       return;
     }
     final taskId = update.task.taskId;
+    final isOhos = CurrentPlatform.isOhos;
+    final isBackup = update.task.group == kBackupGroup || update.task.group == kBackupLivePhotoGroup;
+    var isLivePhotoVideo = false;
+    if (isOhos && isBackup && update.status == TaskStatus.complete && update.task.metaData.isNotEmpty) {
+      try {
+        isLivePhotoVideo = UploadTaskMetadata.fromJson(update.task.metaData).isLivePhotos;
+      } catch (_) {
+        // Older upload tasks may not have valid metadata.
+      }
+    }
     switch (update.status) {
       case TaskStatus.complete:
-        if (update.task.group == kBackupGroup && update.responseStatusCode == 201) {
+        final isBackedUp = isOhos
+            ? isBackup && !isLivePhotoVideo && state.remainderCount > 0
+            : update.task.group == kBackupGroup;
+        if (isBackedUp && update.responseStatusCode == 201) {
           state = state.copyWith(backupCount: state.backupCount + 1, remainderCount: state.remainderCount - 1);
-          final total = state.totalCount > 0 ? state.totalCount : state.backupCount + state.remainderCount;
-          if (total > 0) {
-            final progressPercent = ((state.backupCount / total) * 100).clamp(0.0, 100.0);
-            final name = update.task.displayName.isNotEmpty ? update.task.displayName : update.task.filename;
-            _updateOhosBackgroundTransferProgress(progressPercent, name);
-          }
         }
-        if (state.uploadItems.containsKey(taskId)) {
-          Future.delayed(const Duration(milliseconds: 1000), () => _removeUploadItem(taskId));
+        final completedItem = state.uploadItems[taskId];
+        if (completedItem != null) {
+          Future.delayed(const Duration(milliseconds: 1000), () {
+            if (mounted && identical(state.uploadItems[taskId], completedItem)) {
+              _removeUploadItem(taskId);
+            }
+          });
         }
         break;
       case TaskStatus.failed:
         if (update.exception?.description == 'Delayed or retried enqueue failed') {
           _removeUploadItem(taskId);
-          return;
+          break;
         }
         final currentItem = state.uploadItems[taskId];
         if (currentItem == null) {
-          return;
+          break;
         }
         String? error;
         final exception = update.exception;
@@ -210,25 +266,11 @@ class BackupNotifier extends StateNotifier<BackupState> {
         break;
     }
 
-    if (Platform.isOhos &&
-        _backgroundEnqueueCompleted &&
-        (update.task.group == kBackupGroup || update.task.group == kBackupLivePhotoGroup) &&
-        (update.status == TaskStatus.complete ||
-            update.status == TaskStatus.failed ||
-            update.status == TaskStatus.canceled)) {
-      var isLivePhotoVideo = false;
-      if (update.status == TaskStatus.complete && update.task.metaData.isNotEmpty) {
-        try {
-          isLivePhotoVideo = UploadTaskMetadata.fromJson(update.task.metaData).isLivePhotos;
-        } catch (_) {
-          // Ignore malformed task metadata.
-        }
-      }
-      if (!isLivePhotoVideo) {
-        unawaited(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 300));
-          await _stopOhosBackgroundTransfer();
-        }());
+    if (isOhos && isBackup && update.status.isFinalState) {
+      final name = update.task.displayName.isNotEmpty ? update.task.displayName : update.task.filename;
+      _updateOhosBackgroundTransferProgress(taskId, name);
+      if (_backgroundEnqueueCompleted && !isLivePhotoVideo) {
+        unawaited(Future<void>.delayed(const Duration(milliseconds: 300), _stopOhosBackgroundTransfer));
       }
     }
   }
@@ -273,17 +315,12 @@ class BackupNotifier extends StateNotifier<BackupState> {
       );
     }
 
-    if (Platform.isOhos &&
-        (update.task.group == kBackupGroup || update.task.group == kBackupLivePhotoGroup) &&
-        update.progress >= 0) {
-      final total = state.totalCount > 0 ? state.totalCount : state.backupCount + state.remainderCount;
-      if (total > 0) {
-        final overallProgress = (((state.backupCount + update.progress.clamp(0.0, 1.0)) / total) * 100).clamp(
-          0.0,
-          100.0,
-        );
-        _updateOhosBackgroundTransferProgress(overallProgress, filename.isNotEmpty ? filename : update.task.filename);
-      }
+    if (update.task.group == kBackupGroup || update.task.group == kBackupLivePhotoGroup) {
+      _updateOhosBackgroundTransferProgress(
+        taskId,
+        filename.isEmpty ? update.task.filename : filename,
+        update.progress,
+      );
     }
   }
 
@@ -344,63 +381,52 @@ class BackupNotifier extends StateNotifier<BackupState> {
     final cancelToken = Completer<void>();
     _cancelToken = cancelToken;
 
-    var stopTransfer = false;
     try {
-      // iOS cleans temporary files when foreground upload starts.
-      if (CurrentPlatform.isIOS) {
-        await _backgroundUploadService.cancel();
-      }
-
-      // Re-baseline against the same database read that feeds the candidate list.
-      await getBackupStatus(userId);
-      if (cancelToken.isCompleted) {
-        return;
-      }
-      if (Platform.isOhos || Platform.isIOS) {
-        final backupTasks = await _backgroundUploadService.getActiveTasks(kBackupGroup);
-        final livePhotoTasks = await _backgroundUploadService.getActiveTasks(kBackupLivePhotoGroup);
-        if (cancelToken.isCompleted) {
-          return;
-        }
-        if (backupTasks.isNotEmpty || livePhotoTasks.isNotEmpty) {
-          _backgroundEnqueueCompleted = true;
-          stopTransfer = true;
-          await _startOhosBackgroundTransfer();
-          if (cancelToken.isCompleted) {
-            return;
-          }
-          await _backgroundUploadService.resume();
-          stopTransfer = cancelToken.isCompleted;
-          _logger.info("Skip startForegroundBackup: resumed existing background upload tasks");
-          return;
-        }
-      }
-
-      stopTransfer = true;
-      await _startOhosBackgroundTransfer();
-      if (cancelToken.isCompleted) {
-        return;
-      }
-      await _foregroundUploadService.uploadCandidates(
-        userId,
-        cancelToken,
-        callbacks: UploadCallbacks(
-          onProgress: _handleForegroundBackupProgress,
-          onSuccess: _handleForegroundBackupSuccess,
-          onError: _handleForegroundBackupError,
-          onICloudProgress: _handleICloudProgress,
-        ),
-      );
+      await _withOhosUploadLock(() => _uploadForeground(userId, cancelToken), cancelToken);
     } finally {
-      if (_cancelToken == null || identical(_cancelToken, cancelToken)) {
-        if (identical(_cancelToken, cancelToken)) {
-          _cancelToken = null;
-        }
-        if (mounted && stopTransfer) {
-          unawaited(_stopOhosBackgroundTransfer(checkActiveTasks: false));
-        }
+      if (identical(_cancelToken, cancelToken)) {
+        _cancelToken = null;
+      }
+      await _stopOhosBackgroundTransfer();
+    }
+  }
+
+  Future<void> _uploadForeground(String userId, Completer<void> cancelToken) async {
+    // TODO: Once the tmp cleanup is fixed, revert this and handle it differently.
+    // Since we clean up tmp files whenever a foreground upload starts, we need to cancel ongoing background uploads.
+    if (CurrentPlatform.isIOS) {
+      await _backgroundUploadService.cancel();
+    }
+
+    // Re-baseline the counters against the same DB read that feeds this run's candidate list,
+    // otherwise a resume counts duplicate successes against the old baseline (#26215).
+    await getBackupStatus(userId);
+    if (cancelToken.isCompleted || !mounted) {
+      return;
+    }
+    if (CurrentPlatform.isOhos || Platform.isIOS) {
+      await _startOhosBackgroundTransfer();
+      final tasks = await _getActiveBackupTasks();
+      if (cancelToken.isCompleted || !mounted) {
+        return;
+      }
+      if (tasks.isNotEmpty) {
+        _backgroundEnqueueCompleted = true;
+        _logger.info("Skip startForegroundBackup: resumed existing background upload tasks");
+        return _backgroundUploadService.resume();
       }
     }
+
+    return _foregroundUploadService.uploadCandidates(
+      userId,
+      cancelToken,
+      callbacks: UploadCallbacks(
+        onProgress: _handleForegroundBackupProgress,
+        onSuccess: _handleForegroundBackupSuccess,
+        onError: _handleForegroundBackupError,
+        onICloudProgress: _handleICloudProgress,
+      ),
+    );
   }
 
   Future<void> stopForegroundBackup({String reason = "backup stopped"}) async {
@@ -411,10 +437,10 @@ class BackupNotifier extends StateNotifier<BackupState> {
       _cancelToken!.complete();
     }
     _cancelToken = null;
-    _backgroundEnqueueCompleted = false;
+    _ohosUploadProgress.clear();
     _uploadSpeedManager.clear();
     state = state.copyWith(uploadItems: {}, iCloudDownloadProgress: {});
-    unawaited(_stopOhosBackgroundTransfer(checkActiveTasks: false));
+    unawaited(_stopOhosBackgroundTransfer());
   }
 
   void _handleICloudProgress(String localAssetId, double progress) {
@@ -464,12 +490,8 @@ class BackupNotifier extends StateNotifier<BackupState> {
       );
     }
 
-    if (Platform.isOhos && totalBytes > 0) {
-      final total = state.totalCount > 0 ? state.totalCount : state.backupCount + state.remainderCount;
-      if (total > 0) {
-        final overallProgress = (((state.backupCount + progress.clamp(0.0, 1.0)) / total) * 100).clamp(0.0, 100.0);
-        _updateOhosBackgroundTransferProgress(overallProgress, filename.isNotEmpty ? filename : localAssetId);
-      }
+    if (totalBytes > 0) {
+      _updateOhosBackgroundTransferProgress(localAssetId, filename.isEmpty ? localAssetId : filename, progress);
     }
   }
 
@@ -479,6 +501,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
       return;
     }
     state = state.copyWith(backupCount: state.backupCount + 1, remainderCount: state.remainderCount - 1);
+    _updateOhosBackgroundTransferProgress(localAssetId, state.uploadItems[localAssetId]?.filename ?? localAssetId);
     _uploadSpeedManager.removeTask(localAssetId);
 
     Future.delayed(const Duration(milliseconds: 1000), () {
@@ -488,6 +511,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
 
   void _handleForegroundBackupError(String localAssetId, String errorMessage) {
     final currentItem = state.uploadItems[localAssetId];
+    _updateOhosBackgroundTransferProgress(localAssetId, currentItem?.filename ?? localAssetId);
     if (currentItem != null) {
       state = state.copyWith(
         uploadItems: {
@@ -515,17 +539,30 @@ class BackupNotifier extends StateNotifier<BackupState> {
     _uploadSpeedManager.removeTask(localAssetId);
   }
 
-  Future<void> startBackupWithURLSession(String userId, Future<bool> remoteSync) async {
+  Future<void> startBackupWithURLSession(String userId, Future<bool> remoteSync, [Completer<void>? cancellation]) =>
+      _withOhosUploadLock(() async {
+        await _resumeOrEnqueueBackup(userId, remoteSync);
+        if (CurrentPlatform.isOhos && cancellation != null) {
+          // The transfer runs in this process. A Live Photo completion can enqueue its still image.
+          while (mounted && !cancellation.isCompleted) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            if (!mounted ||
+                cancellation.isCompleted ||
+                ((await _getActiveBackupTasks()).isEmpty && !_backgroundUploadService.hasPendingLivePhotos)) {
+              break;
+            }
+          }
+        }
+      });
+
+  Future<void> _resumeOrEnqueueBackup(String userId, Future<bool> remoteSync) async {
     if (!mounted) {
       _logger.warning("Skip handleBackupResume (pre-call): notifier disposed");
       return;
     }
-    _backgroundEnqueueCompleted = false;
     _logger.info("Start background backup sequence");
     state = state.copyWith(error: BackupError.none);
-    await _startOhosBackgroundTransfer();
-    await getBackupStatus(userId);
-    final tasks = await _backgroundUploadService.getActiveTasks(kBackupGroup);
+    final tasks = await _getActiveBackupTasks(includeLivePhotos: CurrentPlatform.isOhos);
     if (!mounted) {
       _logger.warning("Skip handleBackupResume (post-call): notifier disposed");
       return;
@@ -533,23 +570,16 @@ class BackupNotifier extends StateNotifier<BackupState> {
     _logger.info("Found ${tasks.length} pending tasks");
 
     if (tasks.isEmpty) {
-      if (!await remoteSync) {
+      if (!await remoteSync || !mounted) {
         _logger.warning("Remote sync did not complete successfully, skipping new upload");
         return;
       }
       _logger.info("No pending tasks, starting new upload");
-      await _backgroundUploadService.uploadBackupCandidates(userId);
-      _backgroundEnqueueCompleted = true;
-      unawaited(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        await _stopOhosBackgroundTransfer();
-      }());
-      return;
+      return _backgroundUploadService.uploadBackupCandidates(userId);
     }
 
     _logger.info("Resuming upload ${tasks.length} assets");
-    await _backgroundUploadService.resume();
-    _backgroundEnqueueCompleted = true;
+    return _backgroundUploadService.resume();
   }
 
   @override

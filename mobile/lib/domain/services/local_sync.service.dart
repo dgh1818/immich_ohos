@@ -42,14 +42,32 @@ class LocalSyncService {
     required this._permissionRepository,
     this._cancellation,
   }) : _nativeSyncApi = nativeSyncApi {
-    unawaited(_cancellation?.future.then((_) => _nativeSyncApi.cancelSync().onError(_log.warning)));
+    if (!CurrentPlatform.isOhos) {
+      unawaited(_cancellation?.future.then((_) => _nativeSyncApi.cancelSync().onError(_log.warning)));
+    }
   }
 
   bool get _isCancelled => _cancellation?.isCompleted ?? false;
 
   Future<void> sync({bool full = false}) async {
     final Stopwatch stopwatch = Stopwatch()..start();
+    final cancellation = CurrentPlatform.isOhos ? _cancellation : null;
+    var acceptingCancellation = true;
+    Future<void>? cancelReply;
     try {
+      if (cancellation != null) {
+        if (cancellation.isCompleted) {
+          return;
+        }
+        unawaited(
+          cancellation.future.then((_) {
+            if (acceptingCancellation) {
+              cancelReply = _nativeSyncApi.cancelSync().onError(_log.warning);
+            }
+          }),
+        );
+      }
+
       if (CurrentPlatform.isAndroid && Store.get(StoreKey.manageLocalMediaAndroid, false)) {
         final hasPermission = await _permissionRepository.hasManageMediaPermission();
         if (hasPermission) {
@@ -141,6 +159,12 @@ class LocalSyncService {
     } catch (e, s) {
       _log.severe("Error performing device sync", e, s);
     } finally {
+      acceptingCancellation = false;
+      // Keep the worker's reply port alive for a cancelSync already sent.
+      final pendingReply = cancelReply;
+      if (pendingReply != null) {
+        await pendingReply;
+      }
       stopwatch.stop();
       _log.info("Device sync took - ${stopwatch.elapsedMilliseconds}ms");
     }
@@ -213,7 +237,8 @@ class LocalSyncService {
     try {
       _log.fine("Syncing device album ${dbAlbum.name}");
 
-      if (_albumsEqual(deviceAlbum, dbAlbum)) {
+      if (_albumsEqual(deviceAlbum, dbAlbum) &&
+          (!CurrentPlatform.isOhos || !await _localAlbumRepository.hasZeroDurationVideos(dbAlbum.id))) {
         _log.fine("Device album ${dbAlbum.name} has not changed. Skipping sync.");
         return false;
       }
