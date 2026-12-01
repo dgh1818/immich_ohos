@@ -401,7 +401,8 @@ export class DatabaseRepository {
                 DELETE FROM "kysely_migrations"
                 WHERE "name" IN (
                   '1781748259837-AllowDuplicateExternalLibraryChecksums',
-                  '1781960000000-RestoreExternalLibraryChecksumUniqueness'
+                  '1781960000000-RestoreExternalLibraryChecksumUniqueness',
+                  '1782500000000-RestoreExternalLibraryPathChecksums'
                 );
               END IF;
             END $$;

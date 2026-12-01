@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **数据库迁移与服务器启动修复**：`v3.4.2-ohos-v0.0.9` 起，服务端会兼容处理历史定制版遗留的迁移记录，修复部分数据库在切换版本后导致定制版服务器无法启动的问题。切换前请先备份数据库；官方版与定制版之间的切换方法及旧版本专项修复工具见[数据库迁移与版本切换](#数据库迁移与版本切换)。
+
 <p align="center"> 
   <br/>
   <a href="https://opensource.org/license/agpl-v3"><img src="https://img.shields.io/badge/License-AGPL_v3-blue.svg?color=3F51B5&style=for-the-badge&label=License&logoColor=000000&labelColor=ececec" alt="License: AGPLv3"></a>
@@ -42,98 +45,63 @@
   <a href="readme_i18n/README_ml_IN.md">മലയാളം</a>
 </p>
 
-# Harmonyos Next 鸿蒙端的 Immich <br/>
+# HarmonyOS NEXT 鸿蒙端 Immich
 
-为了解决云图下载后缓存过大的问题，华为的解决方法如下，因此关于备份云端照片以后不可能再支持：
+本项目在 Immich 的基础上适配 HarmonyOS，并提供包含华为动态照片、HDR 和地图增强的定制服务端。客户端也可以连接版本兼容的官方服务端；定制服务端功能需要使用本项目镜像。
 
-<img width="1320" height="1690" alt="e768ff15125690d0a43a9cc0b025db39" src="https://github.com/user-attachments/assets/44e3a49d-f88f-41ad-ac6a-7ad16a86bdd9" />
+- [AppGallery 安装页面](https://appgallery.huawei.com/app/detail?id=com.dgh18.immich&channelId=SHARE&source=appshare)
+- [AppGallery 测试版链接](https://appgallery.huawei.com/apptest/6IZcBZYZcc2)
+- [华为 AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html)
 
+云图库照片能否备份取决于系统向应用提供的文件和权限；请检查照片是否已在设备上可用。自动备份需要相应相册权限，手动上传可以使用系统媒体选择器。
 
+## 已实现与计划
 
-# 网页版查看HDR照片小技巧 <br/>
+- [x] 图片和视频 HDR 显示；图片 AI HDR 可将 SDR 照片转换为 HLG，并可在设置中开关。
+- [x] 华为动态照片识别、备份和播放；部分服务端解析功能需要本项目镜像。
+- [x] 照片同步、后台备份和新时间线的手动选择上传。
+- [x] 手机端 Petal Maps 地图、地图详情及热力图。
+- [x] 网页端可选 Petal Maps 动态地图，保留照片标记、聚类和地图交互。
+- [x] 中文逆地理编码、华为投屏与分享、桌面照片小组件。
+- [ ] 鸿蒙系统动态配色适配与验证。
+- [ ] 探索多设备协同和一碰传。
 
-打开edge或者chrome的硬件加速，并打开Windows显示设置中的“使用HDR”，并打开 Immich账户设置->应用设置->显示原始照片即可 <br/>
-安装本服务器，并.env 文件设置：CUVA_TO_ISO_HDR: true ，更可实现网页端查看华为老的私有格式的HDR照片（包括麒麟9000s及之前的平台鸿蒙系统拍摄的照片，或者4.2系统拍摄的照片），也可将转换后的ISO HDR 照片下载到本地。实时请求，实时转换，实时清理。<br/>
-不安装本服务器，仅支持查看ISO HDR照片以及苹果iphone15及之前拍摄的MPF HDR照片<br/>
+## 服务端配置
 
-# 升级v2.4.1 之后版本 <br/>
+使用仓库中的 [Compose 模板](docker/docker-compose.yml)和[环境变量示例](docker/example.env)，并让服务端镜像与官方机器学习镜像的上游版本对应。例如当前模板分别使用 `v3.4.2-ohos-v0.0.9` 和官方 `v3.4.2`；更新时请同时核对两个版本。
 
-注意事项：
+在与 Compose 文件配套、提供给 `immich-server` 的 `.env` 中按需设置：
 
-1. 需安装2.x.x版本服务器 <br/>
-2. 第一次打开APP白屏，请尝试重启APP <br/>
-3. 如果APP打开一直白屏需重新安装APP <br/>
-4. 大地图页面待完善 <br/>
+```dotenv
+# 网页端 Petal Maps 动态地图
+PETALMAP_WEB_KEY=你的地图密钥
 
-链接已实测可用，解决了发布地区在海外导致不能安装的问题，推荐先卸载自签名版本再重新安装，如仍不可用可以提issue <br/>
-2026.10.28更新
-https://appgallery.huawei.com/apptest/6IZcBZYZcc2 <br/>
-https://appgallery.huawei.com/app/detail?id=com.dgh18.immich&channelId=SHARE&source=appshare <br/>
-**IMMICH 搭配对应版本 本项目下服务器 使用**
+# Petal Maps 逆地理编码
+GEOCODE_WITH_PETALMAP=true
+PETALMAP_GEOCODE_KEYS=你的逆地理编码密钥
 
-<h1>签名有关注意事项：</h1>
-1. 本目录下服务器可实现华为动态照片解析<br/>
-2. 本目录下服务器搭配PETAL MAP的API KEY可实现中文逆地理编码（中文地名）<br/>
-.env 文件设置：<br/>
-PETALMAP_GEOCODE_KEYS: //华为 App Gallery Connect API KEY.<br/>
-GEOCODE_WITH_PETALMAP: 'true' // 启用 Petal Map 逆地理编码. 80000次/月免费 包括国内和国际<br/>
-CUVA_TO_ISO_HDR: 'true' // 启用 CUVA 转 ISO HDR<br/>
+# 或使用高德逆地理编码
+GEOCODE_WITH_AMAP=false
+AMAP_GEOCODE_KEYS=
 
-AMAP_GEOCODE_KEYS: //高德地图 key.<br/>
-GEOCODE_WITH_AMAP: 'true' // 启用高德 逆地理编码 个人开发者国内免费 5000 次每天，国际收费.<br/>
-也可以搭配官方对应版本服务器版本使用，但无上述功能。过高的服务器版本可能导致无法登陆<br/>
+# 将支持的华为 CUVA HDR 照片转换为 ISO HDR
+CUVA_TO_ISO_HDR=true
+```
 
-1. 要实现应用内地图显示，需在APPGALLERY CONNECT中申请签名的同时开通地图权限 <br/>
-   控制台地址：https://developer.huawei.com/consumer/cn/service/josp/agc/index.html <br/>
-   教程地址：https://ost.51cto.com/answer/23898 mapkit <br/>
-2. 要实现照片的备份，要申请开通ACL权限(测试还是很容易开通的，上架可能比较难申请）： <br/>
-   "ohos.permission.READ_IMAGEVIDEO" <br/>
-   "ohos.permission.WRITE_IMAGEVIDEO" <br/>
+网页地图还需在管理后台的“地图”设置中开启“网页使用 Petal Maps”，默认关闭。网页地图和逆地理编码可以使用同一把已开通相应能力的密钥；`PETALMAP_WEB_KEY` 会提供给登录用户的浏览器，请按华为平台支持的方式限制密钥使用范围。手机端地图同样需要在 AppGallery Connect 中开通地图服务并使用相应签名。
 
-<h1>Additional Features：</h1>
-1. 实现了 HDR 图片和视频的显示  <br/>
-2. 优化了ui布局 点击左上角logo可收起侧栏  <br/>
-3. 小地图替换成了petalmap  <br/>
-4. 增加了photopicker，无需ACL可手动上传媒体。beta时间线暂未实现，需background_downloader <br/>
-5. 接入华为投屏和华为分享 <br/>
+在支持 HDR 的显示器上查看网页 HDR 照片时，可开启系统 HDR 和浏览器硬件加速，并在 Immich 账户的应用设置中选择显示原始照片。开启 `CUVA_TO_ISO_HDR` 后，定制服务端还可为支持的华为旧格式 HDR 照片提供转换后的原图。
 
-<h1>已知问题：</h1>
-2. 每行显示数量更改不即时生效（原版app也存在） <br/>
+## 数据库迁移与版本切换
 
-<h1>未完成的功能：</h1>
+1. 切换镜像前，先备份数据库和媒体文件，并确认备份可以恢复。
+2. 从官方版切换到定制版时，选择上游版本相同或更新的定制版。新定制版会在数据库事务中清理三条已知历史迁移记录，并检查外部图库的唯一索引；如发现冲突，会中止迁移而不是自动删除照片或改写校验和。
+3. 从旧定制版切换到官方版时，建议先启动本次修复后的定制版，再切换到相同或更新的官方版本。数据库一旦升级到较新版本，不能依靠删除迁移记录强行降级到旧版。
+4. 如果需要从旧定制版直接切回**同版本**官方版，可使用[数据库迁移诊断和专项修复工具](docker/ohos-database-repair.py)：默认只检查；显式修复时会先创建并检查备份，只清理已知的迁移记录，并在目标版本不匹配、索引异常或数据库仍有其他连接时拒绝操作。使用步骤见[修复工具说明](docker/ohos-database-repair.md)。
 
-~~1. beta时间线数据库迁移同步：work_manager未适配~~ <br/>
-~~2. 照片同步功能以及后台上传下载功能：background_downloader未适配~~<br/>
-~~3. 大地图：[maplibre/flutter-maplibre-gl](https://github.com/maplibre/flutter-maplibre-gl) Huawei mapkit缺少热力图功能~~ <br/>
-~~4. wifi信息获取：network_info_plus已发现适配版~~<br/>
-~~5. 投屏功能：gcast谷歌投屏~~<br/>
-~~6. 桌面小组件~~<br/>
-~~7. 分享照片到APP上传功能：share_handler~~ <br/> 8. dynamic_color <br/>
+服务器无法启动也可能由配置、镜像版本、数据库连接或其他原因引起；请结合启动日志判断，不要把未知迁移当成这三条历史记录删除。
 
-<h1>适配计划：</h1>
-4. 动态照片播放改为使用Native侧组件，因为arkts组件有放大照片的防抖算法，停止长按也可立即停止播放动态照片 <br/>
-7. 桌面小组件 <br/>
-
-新增的：<br/> 8. 多设备协同？或许可以平板上点击docker栏图片直接跳进手机上的图片页面 <br/> 9. 一碰传？ <br/>
-
-</h1>
-
-<h2>History：</h2>
-
-To Do：
-
-1. 华为动态照片的播放显示（修改 Server 端？）初步完成！需使用本项目服务器，重新分析元数据
-2. 替换地图：ExifInfo 小地图替换完成！ （需App Gallery Connect开通地图权限并签名才能显示地图）
-   https://ost.51cto.com/answer/23898 mapkit开通教程
-3. AI HDR（待完成）
-4. 地理反向编码中文化：完成！（需使用本项目服务器，重新分析元数据）（需App Gallery Connect开通地图权限并签名
-
-<h2>备忘：</h2>
-1. photopicker最大媒体数量从9修改为了500
-
-https://github.com/dgh1818/immich_ohos/blob/v1.137.3-merge/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20250830025443_89_165.jpg?raw=true
-
-<h2>DEMO:</h2>
+## 鸿蒙端示例
 
 <table align="center">
   <tr>
@@ -161,8 +129,6 @@ https://github.com/dgh1818/immich_ohos/blob/v1.137.3-merge/%E5%BE%AE%E4%BF%A1%E5
 <p align="center">
   <img src="https://github.com/dgh1818/immich_ohos/blob/v1.137.3-merge/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20250830031325_93_165.jpg" alt="平板5" width="800" />
 </p>
-
-</h1>
 
 > [!WARNING]
 > ⚠️ Always follow [3-2-1](https://www.backblaze.com/blog/the-3-2-1-backup-strategy/) backup plan for your precious photos and videos!

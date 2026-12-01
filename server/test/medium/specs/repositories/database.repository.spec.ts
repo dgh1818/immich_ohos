@@ -12,6 +12,7 @@ import { getKyselyDB } from 'test/utils.js';
 const forkNames = [
   '1781748259837-AllowDuplicateExternalLibraryChecksums',
   '1781960000000-RestoreExternalLibraryChecksumUniqueness',
+  '1782500000000-RestoreExternalLibraryPathChecksums',
 ];
 const lastUpstream = '1792568637987-AddAssetOwnerIdUpdateIdIndex';
 
@@ -30,7 +31,8 @@ afterEach(async () => {
 const seedForkHistory = async () => {
   await sql`
     INSERT INTO "kysely_migrations" ("name", "timestamp")
-    VALUES (${forkNames[0]}, '2026-10-20T12:00:00.000Z'), (${forkNames[1]}, '2026-10-20T12:00:01.000Z')
+    VALUES (${forkNames[0]}, '2026-10-20T12:00:00.000Z'), (${forkNames[1]}, '2026-10-20T12:00:01.000Z'),
+           (${forkNames[2]}, '2026-10-20T12:00:02.000Z')
   `.execute(db);
 };
 
@@ -208,6 +210,33 @@ describe('external library migration compatibility', () => {
     expect(await sut.runMigrations()).toBe(0);
     expect(await sut.getMigrations()).toEqual(upstream);
     expect(await getIndex()).toEqual(index);
+  });
+
+  it('retires the historical path-checksum migration without rewriting asset checksums', async () => {
+    await seedExternalAssets(false);
+    const upstream = await sut.getMigrations();
+    const checksums = await getChecksums();
+    await sql`
+      INSERT INTO "kysely_migrations" ("name", "timestamp")
+      VALUES ('1782500000000-RestoreExternalLibraryPathChecksums', '2026-06-30T12:00:00.000Z')
+    `.execute(db);
+
+    expect(await sut.runMigrations()).toBe(0);
+    expect(await sut.runMigrations()).toBe(0);
+    expect(await sut.getMigrations()).toEqual(upstream);
+    expect(await getChecksums()).toEqual(checksums);
+  });
+
+  it('keeps legacy history if an unknown migration belongs to a newer version', async () => {
+    await seedForkHistory();
+    await sql`
+      INSERT INTO "kysely_migrations" ("name", "timestamp")
+      VALUES ('9999999999999-FutureMigration', '2099-01-01T00:00:00.000Z')
+    `.execute(db);
+    const history = await sut.getMigrations();
+
+    await expect(sut.runMigrations()).rejects.toThrow('9999999999999-FutureMigration');
+    expect(await sut.getMigrations()).toEqual(history);
   });
 
   it('restores a legacy index without changing asset hashes', async () => {
