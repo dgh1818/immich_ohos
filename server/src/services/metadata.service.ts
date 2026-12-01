@@ -318,18 +318,14 @@ export class MetadataService extends BaseService {
       tags: tags.length > 0 ? tags : null,
     };
 
-    const { name, ext } = parse(asset.originalFileName);
-    const isOhosPhoto =
-      asset.type === AssetType.Image &&
-      exifData.make?.trim().toLowerCase() === 'huawei' &&
-      ['.jpg', '.jpeg', '.heic', '.heif'].includes(ext.toLowerCase());
+    const { name } = parse(asset.originalFileName);
+    const isOhosPhoto = asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei';
     const isOhosVideo =
       asset.type === AssetType.Video && format?.hasOhosLivePhotoTag && format.duration > 0 && format.duration <= 10;
     const isOhosLivePhoto =
       !exifData.livePhotoCID && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name) && (isOhosPhoto || isOhosVideo);
     if (isOhosLivePhoto) {
-      const extension = parse(asset.originalPath).ext;
-      const pathStem = asset.originalPath.slice(0, asset.originalPath.length - extension.length);
+      const pathStem = asset.originalPath.slice(0, asset.originalPath.length - parse(asset.originalPath).ext.length);
       exifData.livePhotoCID = `immich:ohos:v1:${this.cryptoRepository.hashSha256(pathStem).toString('hex')}`;
     }
 

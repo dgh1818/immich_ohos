@@ -706,6 +706,7 @@ export class AssetRepository {
 
   findLivePhotoMatch(options: LivePhotoSearchOptions) {
     const { ownerId, libraryId, otherAssetId, livePhotoCID, type } = options;
+    const extension = '(?<=[^/])[.][^./]*$';
     return this.db
       .selectFrom('asset')
       .select(['asset.id', 'asset.ownerId'])
@@ -719,8 +720,8 @@ export class AssetRepository {
         qb.where(sql<boolean>`EXISTS (
           SELECT 1 FROM asset AS source
           WHERE source.id = ${asUuid(otherAssetId)}
-            AND regexp_replace(source."originalPath", '(?<=[^/])[.][^./]*$', '') =
-                regexp_replace(asset."originalPath", '(?<=[^/])[.][^./]*$', '')
+            AND regexp_replace(source."originalPath", ${extension}, '') =
+                regexp_replace(asset."originalPath", ${extension}, '')
         )`),
       )
       .limit(1)
