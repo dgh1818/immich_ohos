@@ -729,7 +729,7 @@ export class AssetRepository {
       .where('ownerId', '=', asUuid(ownerId))
       .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
       .where('type', 'in', [AssetType.Image, AssetType.Video])
-      .where(sql<string>`f_unaccent(asset."originalFileName")`, 'like', `${name.replaceAll('_', '\\_')}.%`)
+      .where(sql<string>`f_unaccent(asset."originalFileName")`, 'like', `${name.replaceAll('_', '\\_')}%`)
       .execute();
   }
 

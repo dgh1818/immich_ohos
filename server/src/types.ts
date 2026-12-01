@@ -101,6 +101,7 @@ export interface VideoPacketInfo {
 export interface VideoFormat {
   formatName?: string;
   formatLongName?: string;
+  hasOhosLivePhotoTag?: boolean;
   duration: number;
   bitrate: number;
   isFragmented: boolean;

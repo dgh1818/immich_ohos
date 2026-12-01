@@ -187,6 +187,7 @@ export class MediaRepository {
       format: {
         formatName: results.format.format_name,
         formatLongName: results.format.format_long_name,
+        hasOhosLivePhotoTag: results.format.tags?.['com.openharmony.covertime'] !== undefined,
         duration: this.parseFloat(results.format.duration),
         bitrate: this.parseInt(results.format.bit_rate),
         isFragmented: this.isFragmented(results),
