@@ -46,6 +46,8 @@
 
 ## AppGallery 测试版发布与更新日志
 
+- 每次准备测试版或正式版时，同时更新应用内 “What's New” 的内容：启动后弹窗和设置页的 “What's New” 都使用 `mobile/lib/domain/models/feature_message.model.dart` 中的 `visibleFeatureMessageHighlights`。对照本次实际发布变更更新 OHOS 与上游版本说明及对应翻译（包括 `i18n/en.json`、`i18n/zh_Hans.json`），避免沿用旧版本内容；修改翻译源后按项目流程运行 `mise //mobile:translation` 重新生成翻译，不手改生成文件。发布新一批内容时检查并更新 `featureMessageRelease`，结合 `FeatureMessageService` 的 `seenRelease` 判断确认应展示的弹窗；同一上游版本的不同 build number 也要核对是否需要更新内容和弹窗。发布前分别核对弹窗及设置页的版本、内容和语言，并记录实际验证结果。
+- AppGallery 要求上传的 `.app` 外层也有有效的发布签名；仅对其中的 HAP 签名，再用 `app_packing_tool.jar --mode app` 手工封装，并不会自动签名 APP，上传会报解析失败 `991`。2026-11-29 旧包两次及本次 340020015 一次因此失败，改用 DevEco/Hvigor 的 `SignApp` 打包签名步骤生成 `ohos-default-signed.app` 后，之前的 340020013 版本通过了解析。HAP 编译仍只用 `fvm flutter build hap --release`；打包前确认隔离发布目录的 `products.default.signingConfig` 指向发布配置 `default`，打包后用 `hap-sign-tool.jar verify-app` 单独验证 APP 外层签名和发布证书链，并核对 `pack.info` 版本与包内实际代码。DevEco 生成的签名 APP 内 HAP 可能没有独立签名，不能将外层签名验证当作内层 HAP 签名验证；应用市场会在分发时重新签名。不要将 `build-profile.json5` 中加密过的密码直接当作明文传给签名工具，也不要输出密码。
 - 编写新测试版的“测试说明”时,如果用户提供上次版本的更新日志作为参考,必须把它当作已发布版本的基线,不能原样保留旧条目后再追加新条目。只写本次版本相对上次发布新增或修复的内容;提交前逐条确认每条都属于本次版本,并检查版本范围和条目没有沿用旧版文案。
 - 最终点击“提交审核”前,重新核对测试说明全文、HAP 版本号/版本码、测试组、市场范围、加密选项和自测附件。AppGallery 受理后可能立即进入预审,测试说明会变为只读且页面没有撤回入口;预审通过还会自动提交应用市场审核。因此不能把提交后的预审阶段当作可编辑草稿。
 - “准备提交”状态可能同时显示正在预审;以页面提示和字段是否只读判断实际阶段,不要只凭列表状态文字推断尚未提交。出现预审提示后先核实状态,不要重复提交。
