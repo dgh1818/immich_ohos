@@ -71,7 +71,7 @@ interface AssetStatsOptions {
 }
 
 interface LivePhotoSearchOptions {
-  isOhos?: boolean;
+  isOhosLivePhoto?: boolean;
   ownerId: string;
   libraryId?: string | null;
   livePhotoCID: string;
@@ -706,7 +706,6 @@ export class AssetRepository {
 
   findLivePhotoMatch(options: LivePhotoSearchOptions) {
     const { ownerId, libraryId, otherAssetId, livePhotoCID, type } = options;
-    const extension = '(?<=[^/])[.][^./]*$';
     return this.db
       .selectFrom('asset')
       .select(['asset.id', 'asset.ownerId'])
@@ -716,12 +715,12 @@ export class AssetRepository {
       .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
       .where('type', '=', type)
       .where('asset_exif.livePhotoCID', '=', livePhotoCID)
-      .$if(!!options.isOhos, (qb) =>
+      .$if(!!options.isOhosLivePhoto, (qb) =>
         qb.where(sql<boolean>`EXISTS (
           SELECT 1 FROM asset AS source
           WHERE source.id = ${asUuid(otherAssetId)}
-            AND regexp_replace(source."originalPath", ${extension}, '') =
-                regexp_replace(asset."originalPath", ${extension}, '')
+            AND regexp_replace(source."originalPath", '(?<=[^/])[.][^./]*$', '') =
+                regexp_replace(asset."originalPath", '(?<=[^/])[.][^./]*$', '')
         )`),
       )
       .limit(1)

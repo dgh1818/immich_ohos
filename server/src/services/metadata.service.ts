@@ -175,7 +175,7 @@ export class MetadataService extends BaseService {
   private async linkLivePhotos(
     asset: { id: string; type: AssetType; ownerId: string; libraryId: string | null },
     exifInfo: Insertable<AssetExifTable>,
-    isOhos = false,
+    isOhosLivePhoto = false,
   ): Promise<void> {
     if (!exifInfo.livePhotoCID) {
       return;
@@ -188,7 +188,7 @@ export class MetadataService extends BaseService {
       libraryId: asset.libraryId,
       otherAssetId: asset.id,
       type: otherType,
-      ...(isOhos && { isOhos }),
+      ...(isOhosLivePhoto && { isOhosLivePhoto }),
     });
 
     if (!match) {
@@ -325,8 +325,9 @@ export class MetadataService extends BaseService {
       ['.jpg', '.jpeg', '.heic', '.heif'].includes(ext.toLowerCase());
     const isOhosVideo =
       asset.type === AssetType.Video && format?.hasOhosLivePhotoTag && format.duration > 0 && format.duration <= 10;
-    const isOhos = !exifData.livePhotoCID && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name) && (isOhosPhoto || isOhosVideo);
-    if (isOhos) {
+    const isOhosLivePhoto =
+      !exifData.livePhotoCID && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name) && (isOhosPhoto || isOhosVideo);
+    if (isOhosLivePhoto) {
       const extension = parse(asset.originalPath).ext;
       const pathStem = asset.originalPath.slice(0, asset.originalPath.length - extension.length);
       exifData.livePhotoCID = `immich:ohos:v1:${this.cryptoRepository.hashSha256(pathStem).toString('hex')}`;
@@ -422,7 +423,7 @@ export class MetadataService extends BaseService {
     await tasks.all();
 
     if (exifData.livePhotoCID) {
-      await this.linkLivePhotos(asset, exifData, isOhos);
+      await this.linkLivePhotos(asset, exifData, isOhosLivePhoto);
     }
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, metadataExtractedAt: new Date() });
