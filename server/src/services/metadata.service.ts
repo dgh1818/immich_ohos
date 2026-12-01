@@ -202,6 +202,48 @@ export class MetadataService extends BaseService {
     await this.eventRepository.emit('AssetHide', { assetId: motionAsset.id, userId: motionAsset.ownerId });
   }
 
+  private async linkOhosLivePhotos(
+    asset: Pick<Asset, 'id' | 'type' | 'ownerId' | 'libraryId' | 'originalFileName' | 'originalPath'>,
+    exifData: Insertable<AssetExifTable>,
+  ): Promise<void> {
+    const { name, ext } = parse(asset.originalFileName);
+    const canSearchHuaweiFilename =
+      (asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei') ||
+      (asset.type === AssetType.Video && ext.toLowerCase() === '.mp4');
+    if (!canSearchHuaweiFilename || !/^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name)) {
+      return;
+    }
+
+    const candidates = await this.assetRepository.findLivePhotoCandidates(asset.ownerId, asset.libraryId, name);
+    let matches = candidates.filter(({ originalFileName }) => parse(originalFileName).name === name);
+    const sameDir = matches.filter(({ originalPath }) => parse(originalPath).dir === parse(asset.originalPath).dir);
+    if (asset.libraryId && sameDir.some(({ type }) => type !== asset.type)) {
+      matches = sameDir;
+    }
+    const photo = matches.find(({ type }) => type === AssetType.Image);
+    const video = matches.find(({ type }) => type === AssetType.Video);
+    const duration = video?.duration ?? 0;
+    const isMotionVideo = video && /\.mp4$/i.test(video.originalFileName) && duration > 0 && duration <= 10_000;
+    const eligible = matches.every((candidate) => {
+      const visible = [AssetVisibility.Timeline, AssetVisibility.Archive].includes(candidate.visibility);
+      const unpaired = !candidate.livePhotoVideoId && candidate.livePhotoCID === null;
+      return visible && unpaired && !candidate.deletedAt && candidate.exifAssetId && candidate.metadataExtractedAt;
+    });
+    if (
+      matches.length === 2 &&
+      matches.some(({ id }) => id === asset.id) &&
+      eligible &&
+      photo?.make?.trim().toLowerCase() === 'huawei' &&
+      /\.(jpe?g|hei[cf])$/i.test(photo.originalFileName) &&
+      isMotionVideo &&
+      (await this.assetRepository.getLivePhotoCount(photo.id)) < 1 &&
+      (await this.assetRepository.getLivePhotoCount(video.id)) < 1
+    ) {
+      const match = matches.find(({ id }) => id !== asset.id);
+      await this.linkLivePhotos(asset, exifData, match);
+    }
+  }
+
   private isOrientationSidewards(orientation: ExifOrientation | number): boolean {
     return [
       ExifOrientation.MirrorHorizontalRotate270CW,
@@ -409,39 +451,8 @@ export class MetadataService extends BaseService {
     }
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, metadataExtractedAt: new Date() });
-    const { name, ext } = parse(asset.originalFileName);
-    const canSearchHuaweiFilename =
-      (asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei') ||
-      (asset.type === AssetType.Video && ext.toLowerCase() === '.mp4');
-    if (!exifData.livePhotoCID && canSearchHuaweiFilename && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name)) {
-      const candidates = await this.assetRepository.findLivePhotoCandidates(asset.ownerId, asset.libraryId, name);
-      let matches = candidates.filter(({ originalFileName }) => parse(originalFileName).name === name);
-      const sameDir = matches.filter(({ originalPath }) => parse(originalPath).dir === parse(asset.originalPath).dir);
-      if (asset.libraryId && sameDir.some(({ type }) => type !== asset.type)) {
-        matches = sameDir;
-      }
-      const photo = matches.find(({ type }) => type === AssetType.Image);
-      const video = matches.find(({ type }) => type === AssetType.Video);
-      const duration = video?.duration ?? 0;
-      const isMotionVideo = video && /\.mp4$/i.test(video.originalFileName) && duration > 0 && duration <= 10_000;
-      const eligible = matches.every((candidate) => {
-        const visible = [AssetVisibility.Timeline, AssetVisibility.Archive].includes(candidate.visibility);
-        const unpaired = !candidate.livePhotoVideoId && candidate.livePhotoCID === null;
-        return visible && unpaired && !candidate.deletedAt && candidate.exifAssetId && candidate.metadataExtractedAt;
-      });
-      if (
-        matches.length === 2 &&
-        matches.some(({ id }) => id === asset.id) &&
-        eligible &&
-        photo?.make?.trim().toLowerCase() === 'huawei' &&
-        /\.(jpe?g|hei[cf])$/i.test(photo.originalFileName) &&
-        isMotionVideo &&
-        (await this.assetRepository.getLivePhotoCount(photo.id)) < 1 &&
-        (await this.assetRepository.getLivePhotoCount(video.id)) < 1
-      ) {
-        const match = matches.find(({ id }) => id !== asset.id);
-        await this.linkLivePhotos(asset, exifData, match);
-      }
+    if (!exifData.livePhotoCID) {
+      await this.linkOhosLivePhotos(asset, exifData);
     }
 
     await this.eventRepository.emit('AssetMetadataExtracted', {
