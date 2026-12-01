@@ -28,9 +28,11 @@
   let selectedClusterIds = $state.raw(new Set<string>());
   let selectedClusterBBox = $state.raw<SelectionBBox>();
   let isTimelinePanelVisible = $state(false);
+  let isViewportPanel = $state(false);
 
   function closeTimelinePanel() {
     isTimelinePanelVisible = false;
+    isViewportPanel = false;
     selectedClusterBBox = undefined;
     selectedClusterIds = new Set();
   }
@@ -50,9 +52,10 @@
     closeTimelinePanel();
   }
 
-  function onClusterSelect(assetIds: string[], bbox: SelectionBBox) {
+  function onClusterSelect(assetIds: string[], bbox: SelectionBBox, isViewport = false) {
     selectedClusterIds = new Set(assetIds);
     selectedClusterBBox = bbox;
+    isViewportPanel = isViewport;
     isTimelinePanelVisible = true;
     assetViewerManager.showAssetViewer(false);
     handlePromiseError(navigate({ targetRoute: 'current', assetId: null }));
@@ -81,7 +84,7 @@
             onSelect={onViewAssets}
             {onClusterSelect}
             onViewportClose={closeTimelinePanel}
-            viewportGridActive={isTimelinePanelVisible}
+            viewportGridActive={isTimelinePanelVisible && isViewportPanel}
             autoOpenPanel={$mapSettings.showAssetPanel}
           />
         {/await}

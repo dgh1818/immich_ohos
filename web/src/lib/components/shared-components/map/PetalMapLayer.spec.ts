@@ -17,6 +17,7 @@ describe('PetalMapLayer', () => {
   let coordinateOffset = 0;
   let markerOffset = 0;
   let destroy: ReturnType<typeof vi.fn<() => void>>;
+  let setHeading: ReturnType<typeof vi.fn<(heading: number) => void>>;
 
   const createMap = () => {
     let zoom = 5;
@@ -65,6 +66,7 @@ describe('PetalMapLayer', () => {
     coordinateOffset = 0;
     markerOffset = 0;
     destroy = vi.fn<() => void>();
+    setHeading = vi.fn<(heading: number) => void>();
     vi.mocked(watchPetalMapTiles).mockImplementation((_signal, onLoad) => {
       if (emitTileLoaded) {
         setTimeout(onLoad, 10);
@@ -100,13 +102,21 @@ describe('PetalMapLayer', () => {
       HWMap: class {
         zoom = 6;
         center = { lat: 0, lng: 0 };
+        rMap = {
+          map: {
+            getView: () => ({ setZoom: (zoom: number) => (this.zoom = zoom) }),
+            renderSync: () => {},
+          },
+        };
         setCenter(center: { lat: number; lng: number }) {
           this.center = center;
         }
         setZoom(zoom: number) {
           this.zoom = zoom;
         }
-        setHeading() {}
+        setHeading(heading: number) {
+          setHeading(heading);
+        }
         setPresetStyleId() {}
         getZoom() {
           return this.zoom;
@@ -136,6 +146,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare,
       onReady,
       onFailure,
@@ -154,6 +165,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure,
@@ -174,6 +186,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare,
       onReady,
       onFailure,
@@ -191,6 +204,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: createMap() as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure,
@@ -204,24 +218,56 @@ describe('PetalMapLayer', () => {
     await unmount();
   });
 
-  test('falls back if a visible photo no longer aligns with the Petal map', async () => {
+  test('projects a marker onto the converted Petal map position', async () => {
     const map = createMap();
     const onReady = vi.fn();
     const onFailure = vi.fn();
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
-      markers: [{ id: 'photo', lat: 0, lon: 1, city: null, state: null, country: null }],
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure,
     });
     await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
     markerOffset = 0.5;
-    const moveend = map.on.mock.calls.find(([event]) => event === 'moveend');
-    expect(moveend).toBeDefined();
-    (moveend![1] as () => void)();
-    await vi.waitFor(() => expect(onFailure).toHaveBeenCalledOnce());
+    const projectMarker = onReady.mock.calls[0][1] as (point: { lat: number; lng: number }) => {
+      lat: number;
+      lng: number;
+    };
+    const projected = projectMarker({ lat: 0, lng: 1 });
+    expect(projected.lng).toBeCloseTo(1.5);
+    expect(projected.lat).toBeCloseTo(0);
+    expect(onFailure).not.toHaveBeenCalled();
+    await unmount();
+  });
+
+  test('updates the Petal camera and marker projection when the map moves', async () => {
+    const map = createMap();
+    const onCamera = vi.fn();
+    const onReady = vi.fn();
+    const onFailure = vi.fn();
+    const { unmount } = await render(PetalMapLayer, {
+      map: map as unknown as Map,
+      dark: false,
+      onCamera,
+      onPrepare: vi.fn(),
+      onReady,
+      onFailure,
+    });
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    const previousUpdates = onCamera.mock.calls.length;
+    map.setZoom(7);
+    map.getBearing.mockReturnValue(30);
+    const move = map.on.mock.calls.find(([event]) => event === 'move');
+    expect(move).toBeDefined();
+    (move![1] as () => void)();
+    expect(onCamera).toHaveBeenCalledTimes(previousUpdates + 1);
+    expect(setHeading).toHaveBeenLastCalledWith(330);
+    const isAligned = onReady.mock.calls[0][0] as (point: { lat: number; lng: number }) => boolean;
+    expect(isAligned({ lat: 0, lng: 1 })).toBe(true);
+    expect(onFailure).not.toHaveBeenCalled();
     await unmount();
   });
 
@@ -236,6 +282,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure,
@@ -266,6 +313,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure,
@@ -288,6 +336,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: createMap() as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure: vi.fn(),
@@ -303,6 +352,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: createMap() as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure: vi.fn(),
@@ -321,6 +371,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare: vi.fn(),
       onReady,
       onFailure,
@@ -342,6 +393,7 @@ describe('PetalMapLayer', () => {
     const { unmount } = await render(PetalMapLayer, {
       map: map as unknown as Map,
       dark: false,
+      onCamera: vi.fn(),
       onPrepare,
       onReady,
       onFailure,

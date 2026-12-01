@@ -9,28 +9,22 @@
     type PetalPoint,
   } from '#lib/components/shared-components/map/petal-map-sdk.ts';
   import { watchPetalMapTiles } from '#lib/components/shared-components/map/petal-map-tiles.ts';
-  import { getPetalMapKey, type MapMarkerResponseDto } from '@immich/sdk';
+  import { getPetalMapKey } from '@immich/sdk';
   import type { Map, ProjectionSpecification } from 'maplibre-gl';
   import { onMount } from 'svelte';
 
   interface Props {
     map: Map;
     dark: boolean;
-    markers?: MapMarkerResponseDto[];
     onPrepare: () => void;
-    onReady: (isAligned: (point: PetalPoint) => boolean) => void;
+    onReady: (isAligned: (point: PetalPoint) => boolean, projectMarker: (point: PetalPoint) => PetalPoint) => void;
+    onCamera: () => void;
     onFailure: () => void;
   }
 
-  let { map, dark, markers, onPrepare, onReady, onFailure }: Props = $props();
+  let { map, dark, onPrepare, onReady, onCamera, onFailure }: Props = $props();
   let container: HTMLDivElement;
   let petal: PetalMap | undefined = $state();
-  let verifyMarkers: (() => void) | undefined;
-
-  $effect(() => {
-    void markers;
-    verifyMarkers?.();
-  });
 
   $effect(() => {
     try {
@@ -104,6 +98,7 @@
       petal.setHeading((360 - map.getBearing()) % 360);
       view.setZoom(Math.max(2, Math.min(20, map.getZoom() + zoomOffset)));
       engine.renderSync();
+      onCamera();
     };
 
     const scheduleSync = () => {
@@ -131,7 +126,7 @@
         requestAnimationFrame(() => resolve());
       });
 
-    const alignmentError = (checkMarkers = false) => {
+    const alignmentError = () => {
       if (!petal || !needsConversion) {
         return Infinity;
       }
@@ -148,15 +143,6 @@
           const point = map.unproject([screenX, screenY]);
           if (needsConversion(point) === centerRegion) {
             points.push({ point, x: screenX, y: screenY });
-          }
-        }
-      }
-      if (checkMarkers) {
-        for (const marker of markers ?? []) {
-          const point = { lat: marker.lat, lng: marker.lon };
-          const { x, y } = map.project(point);
-          if (x >= 0 && x <= width && y >= 0 && y <= height) {
-            points.push({ point, x, y });
           }
         }
       }
@@ -235,7 +221,7 @@
             if (Math.min(width, height) < 40) {
               return;
             }
-            if (alignmentError(true) > 5) {
+            if (alignmentError() > 5) {
               onFailure();
             }
           } catch {
@@ -323,7 +309,7 @@
           }
           try {
             syncCamera();
-            if ((await calibrate()) && rasterLoaded && tileLoaded && alignmentError(true) <= 5) {
+            if ((await calibrate()) && rasterLoaded && tileLoaded && alignmentError() <= 5) {
               aligned = true;
               break;
             }
@@ -341,16 +327,24 @@
         map.on('move', scheduleSync);
         map.on('resize', resize);
         map.on('moveend', verifyAlignment);
-        verifyMarkers = verifyAlignment;
-        onReady((point) => {
-          try {
-            const expected = map.project(point);
+        onReady(
+          (point) => {
+            try {
+              const expected = map.project(point);
+              const actual = petal!.toScreenLocation(toPetal([point])[0]);
+              return Math.hypot(actual.x - expected.x, actual.y - expected.y) <= 5;
+            } catch {
+              return false;
+            }
+          },
+          (point) => {
             const actual = petal!.toScreenLocation(toPetal([point])[0]);
-            return Math.hypot(actual.x - expected.x, actual.y - expected.y) <= 5;
-          } catch {
-            return false;
-          }
-        });
+            if (!Number.isFinite(actual.x) || !Number.isFinite(actual.y)) {
+              throw new TypeError('Unable to project Huawei Maps marker');
+            }
+            return map.unproject([actual.x, actual.y]);
+          },
+        );
       } catch {
         if (!destroyed) {
           onFailure();
@@ -361,7 +355,6 @@
 
     return () => {
       destroyed = true;
-      verifyMarkers = undefined;
       controller.abort();
       stopWatchingTiles?.();
       clearTimeout(verificationTimer);

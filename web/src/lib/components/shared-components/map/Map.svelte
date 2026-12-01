@@ -67,7 +67,7 @@
     useLocationPin?: boolean;
     onOpenInMapView?: (() => Promise<void> | void) | undefined;
     onSelect?: (assetIds: string[]) => void;
-    onClusterSelect?: (assetIds: string[], bbox: SelectionBBox) => void;
+    onClusterSelect?: (assetIds: string[], bbox: SelectionBBox, isViewport?: boolean) => void;
     onViewportClose?: () => void;
     viewportGridActive?: boolean;
     autoOpenPanel?: boolean;
@@ -115,12 +115,16 @@
 
   let map: Map | undefined = $state();
   let marker: Marker | null = null;
+  let markerPoint: { lat: number; lng: number } | undefined;
   let abortController: AbortController;
   let globeControl: GlobeControl | undefined = $state();
   let petalPreparing = $state(false);
   let petalReady = $state(false);
   let petalFailed = $state(false);
   let isPetalAligned: ((point: { lat: number; lng: number }) => boolean) | undefined;
+  let projectPetalMarker: ((point: { lat: number; lng: number }) => { lat: number; lng: number }) | undefined =
+    $state();
+  let petalCameraVersion = $state(0);
 
   const mapTheme = $derived($mapSettings.allowDarkMode ? themeManager.value : Theme.Light);
   const petalEnabled = $derived(
@@ -141,6 +145,8 @@
       petalReady = false;
       petalFailed = false;
       isPetalAligned = undefined;
+      projectPetalMarker = undefined;
+      updateSelectedMarker();
     }
   });
 
@@ -165,7 +171,9 @@
     }
 
     center = { lng, lat };
+    markerPoint = { lng, lat };
     marker = new Marker().setLngLat([lng, lat]).addTo(map);
+    updateSelectedMarker();
   }
 
   function handleAssetClick(assetId: string, map: Map | null) {
@@ -224,7 +232,20 @@
     }
 
     if (map) {
+      markerPoint = { lng, lat };
       marker = new Marker().setLngLat([lng, lat]).addTo(map);
+      updateSelectedMarker();
+    }
+  }
+
+  function updateSelectedMarker() {
+    if (!marker || !markerPoint) {
+      return;
+    }
+    try {
+      marker.setLngLat(petalReady && projectPetalMarker ? projectPetalMarker(markerPoint) : markerPoint);
+    } catch {
+      queueMicrotask(handlePetalFailure);
     }
   }
 
@@ -233,9 +254,25 @@
     petalReady = false;
     petalFailed = true;
     isPetalAligned = undefined;
+    projectPetalMarker = undefined;
+    updateSelectedMarker();
   }
 
   type FeaturePoint = Feature<Point, { id: string; city: string | null; state: string | null; country: string | null }>;
+
+  function markerLngLat(feature: Feature<Geometry, GeoJsonProperties>): [number, number] {
+    const [lng, lat] = (feature.geometry as Point).coordinates;
+    void petalCameraVersion;
+    if (petalReady && projectPetalMarker) {
+      try {
+        const point = projectPetalMarker({ lng, lat });
+        return [point.lng, point.lat];
+      } catch {
+        queueMicrotask(handlePetalFailure);
+      }
+    }
+    return [lng, lat];
+  }
 
   const asFeature = (marker: MapMarkerResponseDto): FeaturePoint => {
     return {
@@ -411,7 +448,7 @@
       east: showAll ? 180 : east,
       north: showAll ? 90 : bounds.getNorth(),
     };
-    onClusterSelect(visibleIds, bbox);
+    onClusterSelect(visibleIds, bbox, true);
   };
 
   const handleMoveEnd = () => {
@@ -454,12 +491,19 @@
         <PetalMapLayer
           {map}
           dark={mapTheme === Theme.Dark}
-          markers={mapMarkers}
           onPrepare={() => (petalPreparing = true)}
-          onReady={(isAligned) => {
+          onReady={(isAligned, projectMarker) => {
             isPetalAligned = isAligned;
+            projectPetalMarker = projectMarker;
             petalReady = true;
             petalPreparing = false;
+            updateSelectedMarker();
+          }}
+          onCamera={() => {
+            if (petalReady) {
+              petalCameraVersion++;
+              updateSelectedMarker();
+            }
           }}
           onFailure={handlePetalFailure}
         />
@@ -514,6 +558,7 @@
         <MarkerLayer
           applyToClusters
           asButton
+          {markerLngLat}
           onclick={(event) => handlePromiseError(handleClusterClick(event.feature.properties?.cluster_id, map))}
         >
           {#snippet children({ feature })}
@@ -527,6 +572,7 @@
         <MarkerLayer
           applyToClusters={false}
           asButton
+          {markerLngLat}
           onclick={(event) => {
             if (!popup) {
               handleAssetClick(event.feature.properties?.id, map);
