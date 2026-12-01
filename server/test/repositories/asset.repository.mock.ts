@@ -25,7 +25,6 @@ export const newAssetRepositoryMock = (): Mocked<RepositoryInterface<AssetReposi
     deleteAll: vitest.fn(),
     update: vitest.fn(),
     remove: vitest.fn(),
-    findLivePhotoCandidates: vitest.fn().mockResolvedValue([]),
     findLivePhotoMatch: vitest.fn(),
     getStatistics: vitest.fn(),
     getCalendarHeatmap: vitest.fn(),

@@ -71,6 +71,7 @@ interface AssetStatsOptions {
 }
 
 interface LivePhotoSearchOptions {
+  isOhos?: boolean;
   ownerId: string;
   libraryId?: string | null;
   livePhotoCID: string;
@@ -705,6 +706,7 @@ export class AssetRepository {
 
   findLivePhotoMatch(options: LivePhotoSearchOptions) {
     const { ownerId, libraryId, otherAssetId, livePhotoCID, type } = options;
+    const extension = '(?<=[^/])[.][^./]*$';
     return this.db
       .selectFrom('asset')
       .select(['asset.id', 'asset.ownerId'])
@@ -714,23 +716,16 @@ export class AssetRepository {
       .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
       .where('type', '=', type)
       .where('asset_exif.livePhotoCID', '=', livePhotoCID)
+      .$if(!!options.isOhos, (qb) =>
+        qb.where(sql<boolean>`EXISTS (
+          SELECT 1 FROM asset AS source
+          WHERE source.id = ${asUuid(otherAssetId)}
+            AND regexp_replace(source."originalPath", ${extension}, '') =
+                regexp_replace(asset."originalPath", ${extension}, '')
+        )`),
+      )
       .limit(1)
       .executeTakeFirst();
-  }
-
-  findLivePhotoCandidates(ownerId: string, libraryId: string | null, name: string) {
-    return this.db
-      .selectFrom('asset')
-      .leftJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
-      .leftJoin('asset_job_status', 'asset.id', 'asset_job_status.assetId')
-      .select(['id', 'ownerId', 'type', 'originalFileName', 'originalPath', 'duration'])
-      .select(['deletedAt', 'visibility', 'livePhotoVideoId', 'asset_exif.assetId as exifAssetId'])
-      .select(['make', 'livePhotoCID', 'metadataExtractedAt'])
-      .where('ownerId', '=', asUuid(ownerId))
-      .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
-      .where('type', 'in', [AssetType.Image, AssetType.Video])
-      .where(sql<string>`f_unaccent(asset."originalFileName")`, 'like', `${name.replaceAll('_', '\\_')}%`)
-      .execute();
   }
 
   getStatistics(ownerId: string, { visibility, isFavorite, isTrashed }: AssetStatsOptions): Promise<AssetStats> {

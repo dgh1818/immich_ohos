@@ -175,19 +175,20 @@ export class MetadataService extends BaseService {
   private async linkLivePhotos(
     asset: { id: string; type: AssetType; ownerId: string; libraryId: string | null },
     exifInfo: Insertable<AssetExifTable>,
-    match?: Pick<Asset, 'id' | 'ownerId'>,
+    isOhos = false,
   ): Promise<void> {
-    if (!exifInfo.livePhotoCID && !match) {
+    if (!exifInfo.livePhotoCID) {
       return;
     }
 
     const otherType = asset.type === AssetType.Video ? AssetType.Image : AssetType.Video;
-    match ??= await this.assetRepository.findLivePhotoMatch({
-      livePhotoCID: exifInfo.livePhotoCID!,
+    const match = await this.assetRepository.findLivePhotoMatch({
+      livePhotoCID: exifInfo.livePhotoCID,
       ownerId: asset.ownerId,
       libraryId: asset.libraryId,
       otherAssetId: asset.id,
       type: otherType,
+      ...(isOhos && { isOhos }),
     });
 
     if (!match) {
@@ -202,52 +203,6 @@ export class MetadataService extends BaseService {
     ]);
 
     await this.eventRepository.emit('AssetHide', { assetId: motionAsset.id, userId: motionAsset.ownerId });
-  }
-
-  private async linkOhosLivePhotos(
-    asset: Pick<Asset, 'id' | 'type' | 'ownerId' | 'libraryId' | 'originalFileName' | 'originalPath'>,
-    exifData: Insertable<AssetExifTable>,
-  ): Promise<void> {
-    const { name } = parse(asset.originalFileName);
-    if (!/^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name)) {
-      return;
-    }
-
-    const candidates = await this.assetRepository.findLivePhotoCandidates(asset.ownerId, asset.libraryId, name);
-    let matches = candidates.filter(({ originalFileName }) => parse(originalFileName).name === name);
-    const sameDir = matches.filter(({ originalPath }) => parse(originalPath).dir === parse(asset.originalPath).dir);
-    if (asset.libraryId && sameDir.some(({ type }) => type !== asset.type)) {
-      matches = sameDir;
-    }
-    const photo = matches.find(({ type }) => type === AssetType.Image);
-    const video = matches.find(({ type }) => type === AssetType.Video);
-    const duration = video?.duration ?? 0;
-    const isMotionVideo = video && duration > 0 && duration <= 10_000;
-    const eligible = matches.every((candidate) => {
-      const visible = [AssetVisibility.Timeline, AssetVisibility.Archive].includes(candidate.visibility);
-      const unpaired = !candidate.livePhotoVideoId && candidate.livePhotoCID === null;
-      return visible && unpaired && !candidate.deletedAt && candidate.exifAssetId && candidate.metadataExtractedAt;
-    });
-    if (
-      matches.length !== 2 ||
-      matches.every(({ id }) => id !== asset.id) ||
-      !eligible ||
-      photo?.make?.trim().toLowerCase() !== 'huawei' ||
-      !/\.(jpe?g|hei[cf])$/i.test(photo.originalFileName) ||
-      !isMotionVideo ||
-      (await this.assetRepository.getLivePhotoCount(photo.id)) >= 1 ||
-      (await this.assetRepository.getLivePhotoCount(video.id)) >= 1
-    ) {
-      return;
-    }
-    if (asset.type === AssetType.Image) {
-      const videoInfo = await this.mediaRepository.probe(video.originalPath);
-      if (!videoInfo.format.hasOhosLivePhotoTag) {
-        return;
-      }
-    }
-    const match = matches.find(({ id }) => id !== asset.id);
-    await this.linkLivePhotos(asset, exifData, match);
   }
 
   private isOrientationSidewards(orientation: ExifOrientation | number): boolean {
@@ -363,6 +318,20 @@ export class MetadataService extends BaseService {
       tags: tags.length > 0 ? tags : null,
     };
 
+    const { name, ext } = parse(asset.originalFileName);
+    const isOhosPhoto =
+      asset.type === AssetType.Image &&
+      exifData.make?.trim().toLowerCase() === 'huawei' &&
+      ['.jpg', '.jpeg', '.heic', '.heif'].includes(ext.toLowerCase());
+    const isOhosVideo =
+      asset.type === AssetType.Video && format?.hasOhosLivePhotoTag && format.duration > 0 && format.duration <= 10;
+    const isOhos = !exifData.livePhotoCID && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name) && (isOhosPhoto || isOhosVideo);
+    if (isOhos) {
+      const extension = parse(asset.originalPath).ext;
+      const pathStem = asset.originalPath.slice(0, asset.originalPath.length - extension.length);
+      exifData.livePhotoCID = `immich:ohos:v1:${this.cryptoRepository.hashSha256(pathStem).toString('hex')}`;
+    }
+
     const audioData =
       format && audio?.codecName
         ? {
@@ -453,16 +422,10 @@ export class MetadataService extends BaseService {
     await tasks.all();
 
     if (exifData.livePhotoCID) {
-      await this.linkLivePhotos(asset, exifData);
+      await this.linkLivePhotos(asset, exifData, isOhos);
     }
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, metadataExtractedAt: new Date() });
-    const isOhosLivePhotoCandidate =
-      (asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei') ||
-      (asset.type === AssetType.Video && format?.hasOhosLivePhotoTag);
-    if (!exifData.livePhotoCID && isOhosLivePhotoCandidate) {
-      await this.linkOhosLivePhotos(asset, exifData);
-    }
 
     await this.eventRepository.emit('AssetMetadataExtracted', {
       assetId: asset.id,
