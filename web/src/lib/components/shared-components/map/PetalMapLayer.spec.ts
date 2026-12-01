@@ -50,6 +50,7 @@ describe('PetalMapLayer', () => {
         zoom = Math.min(zoom, value);
       }),
       setZoom: vi.fn((value: number) => (zoom = value)),
+      jumpTo: vi.fn(({ zoom: value }: { zoom: number }) => (zoom = value)),
       on: vi.fn(),
       off: vi.fn(),
     };
@@ -253,6 +254,32 @@ describe('PetalMapLayer', () => {
     (resize![1] as () => void)();
     await vi.waitFor(() => expect(onFailure).toHaveBeenCalledOnce());
     await unmount();
+  });
+
+  test('keeps repeated worlds outside the viewport and restores the original zoom', async () => {
+    const map = createMap();
+    let width = 800;
+    map.getContainer.mockImplementation(() => ({ getBoundingClientRect: () => ({ width, height: 600 }) }));
+    map.setZoom(0);
+    const onReady = vi.fn();
+    const onFailure = vi.fn();
+    const { unmount } = await render(PetalMapLayer, {
+      map: map as unknown as Map,
+      dark: false,
+      onPrepare: vi.fn(),
+      onReady,
+      onFailure,
+    });
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    width = 1600;
+    const resize = map.on.mock.calls.find(([event]) => event === 'resize');
+    expect(resize).toBeDefined();
+    (resize![1] as () => void)();
+    expect(map.getZoom()).toBeGreaterThanOrEqual(Math.log2(width / 512));
+    expect(onFailure).not.toHaveBeenCalled();
+    await unmount();
+    expect(map.getZoom()).toBe(0);
+    expect(map.getMinZoom()).toBe(0);
   });
 
   test('does not switch to a map before the raster renderer loads', async () => {

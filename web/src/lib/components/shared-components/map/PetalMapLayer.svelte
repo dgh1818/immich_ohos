@@ -60,6 +60,24 @@
     let coordinates: ReturnType<typeof createPetalCoordinateConverter> | undefined;
     let needsConversion: ((point: Readonly<PetalPoint>) => boolean) | undefined;
 
+    const constrainMinZoom = () => {
+      const { width, height } = map.getContainer().getBoundingClientRect();
+      if (Math.min(width, height) < 40) {
+        return;
+      }
+      // Keep a whole MapLibre world at least as wide as the viewport so its
+      // repeated copies do not project to a different Petal world.
+      const minZoom = Math.max(oldMinZoom, 2 - zoomOffset, Math.log2(width / 512) + 1e-6);
+      const previousZoom = map.getZoom();
+      map.setMinZoom(minZoom);
+      if (previousZoom < minZoom) {
+        map.jumpTo({ zoom: minZoom });
+      }
+      if (map.getZoom() !== previousZoom && (previousZoom === oldZoom || previousZoom === forcedZoom)) {
+        forcedZoom = map.getZoom();
+      }
+    };
+
     const toPetal = (points: PetalPoint[]) => {
       if (!coordinates) {
         throw new Error('Petal coordinate converter is unavailable');
@@ -95,6 +113,7 @@
 
     const resize = () => {
       try {
+        constrainMinZoom();
         petal?.resize();
         scheduleSync();
         verifyAlignment();
@@ -187,10 +206,10 @@
         if (newZoom < oldMinZoom || newZoom > oldMaxZoom) {
           return false;
         }
-        if (targetZoom < 2) {
-          map.setMinZoom(Math.max(map.getMinZoom(), newZoom));
-        } else {
-          map.setMaxZoom(Math.min(map.getMaxZoom(), newZoom));
+        if (targetZoom < 2 && newZoom > map.getMinZoom()) {
+          map.setMinZoom(newZoom);
+        } else if (targetZoom > 20 && newZoom < map.getMaxZoom()) {
+          map.setMaxZoom(newZoom);
         }
         if ((forcedZoom === undefined && currentZoom === oldZoom) || currentZoom === forcedZoom) {
           forcedZoom = map.getZoom();
@@ -268,10 +287,7 @@
         changedProjection = true;
         map.setProjection({ type: 'mercator' });
         map.setMaxPitch(0);
-        if (oldZoom < 1) {
-          map.setMinZoom(Math.max(oldMinZoom, 1));
-          forcedZoom = map.getZoom();
-        }
+        constrainMinZoom();
         const { lat, lng } = map.getCenter();
         stopWatchingTiles = watchPetalMapTiles(
           controller.signal,
@@ -316,7 +332,7 @@
           throw new Error('Huawei Maps is unavailable');
         }
 
-        map.setMinZoom(Math.max(oldMinZoom, 2 - zoomOffset));
+        constrainMinZoom();
         map.setMaxZoom(Math.min(oldMaxZoom, 20 - zoomOffset));
         syncCamera();
         map.on('move', scheduleSync);
