@@ -175,29 +175,24 @@ export class MetadataService extends BaseService {
   private async linkLivePhotos(
     asset: { id: string; type: AssetType; ownerId: string; libraryId: string | null },
     exifInfo: Insertable<AssetExifTable>,
+    match?: Pick<Asset, 'id' | 'ownerId'>,
   ): Promise<void> {
-    if (!exifInfo.livePhotoCID) {
-      return;
+    if (exifInfo.livePhotoCID) {
+      const otherType = asset.type === AssetType.Video ? AssetType.Image : AssetType.Video;
+      match = await this.assetRepository.findLivePhotoMatch({
+        livePhotoCID: exifInfo.livePhotoCID,
+        ownerId: asset.ownerId,
+        libraryId: asset.libraryId,
+        otherAssetId: asset.id,
+        type: otherType,
+      });
     }
-
-    const otherType = asset.type === AssetType.Video ? AssetType.Image : AssetType.Video;
-    const match = await this.assetRepository.findLivePhotoMatch({
-      livePhotoCID: exifInfo.livePhotoCID,
-      ownerId: asset.ownerId,
-      libraryId: asset.libraryId,
-      otherAssetId: asset.id,
-      type: otherType,
-    });
 
     if (!match) {
       return;
     }
 
     const [photoAsset, motionAsset] = asset.type === AssetType.Image ? [asset, match] : [match, asset];
-    await this.pairLivePhotos(photoAsset, motionAsset);
-  }
-
-  private async pairLivePhotos(photoAsset: Pick<Asset, 'id'>, motionAsset: Pick<Asset, 'id' | 'ownerId'>) {
     await Promise.all([
       this.assetRepository.update({ id: photoAsset.id, livePhotoVideoId: motionAsset.id }),
       this.assetRepository.update({ id: motionAsset.id, visibility: AssetVisibility.Hidden }),
@@ -415,15 +410,16 @@ export class MetadataService extends BaseService {
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, metadataExtractedAt: new Date() });
     const { name, ext } = parse(asset.originalFileName);
-    const canSearchByFilename =
-      asset.type === AssetType.Image
-        ? exifData.make?.trim().toLowerCase() === 'huawei'
-        : asset.type === AssetType.Video && ext.toLowerCase() === '.mp4';
-    if (!exifData.livePhotoCID && canSearchByFilename && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name)) {
+    const canSearchHuaweiFilename =
+      (asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei') ||
+      (asset.type === AssetType.Video && ext.toLowerCase() === '.mp4');
+    if (!exifData.livePhotoCID && canSearchHuaweiFilename && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name)) {
       const candidates = await this.assetRepository.findLivePhotoCandidates(asset.ownerId, asset.libraryId, name);
-      const sameName = candidates.filter(({ originalFileName }) => parse(originalFileName).name === name);
-      const sameDir = sameName.filter(({ originalPath }) => parse(originalPath).dir === parse(asset.originalPath).dir);
-      const matches = asset.libraryId && sameDir.some(({ type }) => type !== asset.type) ? sameDir : sameName;
+      let matches = candidates.filter(({ originalFileName }) => parse(originalFileName).name === name);
+      const sameDir = matches.filter(({ originalPath }) => parse(originalPath).dir === parse(asset.originalPath).dir);
+      if (asset.libraryId && sameDir.some(({ type }) => type !== asset.type)) {
+        matches = sameDir;
+      }
       const photo = matches.find(({ type }) => type === AssetType.Image);
       const video = matches.find(({ type }) => type === AssetType.Video);
       const duration = video?.duration ?? 0;
@@ -443,7 +439,8 @@ export class MetadataService extends BaseService {
         (await this.assetRepository.getLivePhotoCount(photo.id)) < 1 &&
         (await this.assetRepository.getLivePhotoCount(video.id)) < 1
       ) {
-        await this.pairLivePhotos(photo, video);
+        const match = matches.find(({ id }) => id !== asset.id);
+        await this.linkLivePhotos(asset, exifData, match);
       }
     }
 
