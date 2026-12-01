@@ -718,8 +718,7 @@ export class AssetRepository {
       .where('asset_exif.livePhotoCID', '=', livePhotoCID)
       .$if(!!options.isOhosLivePhoto, (qb) =>
         qb.where(sql<boolean>`EXISTS (
-          SELECT 1 FROM asset AS source
-          WHERE source.id = ${asUuid(otherAssetId)}
+          SELECT 1 FROM asset AS source WHERE source.id = ${asUuid(otherAssetId)}
             AND regexp_replace(source."originalPath", ${extension}, '') =
                 regexp_replace(asset."originalPath", ${extension}, '')
         )`),

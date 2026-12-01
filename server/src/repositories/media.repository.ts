@@ -183,11 +183,12 @@ export class MediaRepository {
 
   async probe(input: string, options?: ProbeOptions): Promise<VideoInfo> {
     const results = await probe(input, options?.countFrames ? ['-count_packets'] : []); // gets frame count quickly: https://stackoverflow.com/a/28376817
+    const hasOhosLivePhotoTag = results.format.tags?.['com.openharmony.covertime'] !== undefined;
     return {
       format: {
         formatName: results.format.format_name,
         formatLongName: results.format.format_long_name,
-        hasOhosLivePhotoTag: results.format.tags?.['com.openharmony.covertime'] !== undefined,
+        hasOhosLivePhotoTag,
         duration: this.parseFloat(results.format.duration),
         bitrate: this.parseInt(results.format.bit_rate),
         isFragmented: this.isFragmented(results),
