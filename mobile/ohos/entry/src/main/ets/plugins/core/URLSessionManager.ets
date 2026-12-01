@@ -188,7 +188,7 @@ export class URLSessionManager {
     token?: string | null
   ): void {
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     const headerRecord = URLSessionManager.toHeaderRecord(headers);
     pref.putSync(URLSessionManager.KEY_HEADERS, JSON.stringify(headerRecord));
     pref.putSync(URLSessionManager.KEY_SERVER_URLS, JSON.stringify(serverUrls));
@@ -216,12 +216,41 @@ export class URLSessionManager {
     URLSessionManager.persistCookies(context, cookies);
   }
 
+  static migrateLegacyCertificate(context: common.Context): void {
+    const appContext = context.getApplicationContext();
+    if (context.preferencesDir === appContext.preferencesDir) {
+      return;
+    }
+    const options: preferences.Options = { name: URLSessionManager.PREF_NAME };
+    const legacy = preferences.getPreferencesSync(context, options);
+    const current = preferences.getPreferencesSync(appContext, options);
+    const certPath = legacy.getSync(URLSessionManager.KEY_CERT_PATH, '') as string;
+    if (!certPath) {
+      return;
+    }
+    const keys = [URLSessionManager.KEY_CERT_PATH, URLSessionManager.KEY_KEY_PATH,
+      URLSessionManager.KEY_CERT_TYPE, URLSessionManager.KEY_KEY_PASSWORD];
+    const currentCertPath = current.getSync(URLSessionManager.KEY_CERT_PATH, '') as string;
+    const currentKeyPath = current.getSync(URLSessionManager.KEY_KEY_PATH, '') as string;
+    if (!URLSessionManager.safeAccess(currentCertPath) || !URLSessionManager.safeAccess(currentKeyPath)) {
+      const keyPath = legacy.getSync(URLSessionManager.KEY_KEY_PATH, '') as string;
+      if (!URLSessionManager.safeAccess(certPath) || !URLSessionManager.safeAccess(keyPath)) {
+        return;
+      }
+      keys.forEach((key) => current.putSync(key, legacy.getSync(key, '') as string));
+      current.flushSync();
+    }
+    keys.forEach((key) => legacy.deleteSync(key));
+    legacy.flushSync();
+    URLSessionManager.loaded = false;
+  }
+
   static load(context: common.Context): StoredClientCert | null {
     if (URLSessionManager.loaded) {
       return URLSessionManager.cached;
     }
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     const certPath = pref.getSync(URLSessionManager.KEY_CERT_PATH, '') as string;
     const keyPath = pref.getSync(URLSessionManager.KEY_KEY_PATH, '') as string;
     if (!certPath || !keyPath) {
@@ -268,7 +297,7 @@ export class URLSessionManager {
 
   static save(context: common.Context, cert: StoredClientCert): StoredClientCert {
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     pref.putSync(URLSessionManager.KEY_CERT_PATH, cert.certPath);
     pref.putSync(URLSessionManager.KEY_KEY_PATH, cert.keyPath);
     pref.putSync(URLSessionManager.KEY_CERT_TYPE, cert.certType as string);
@@ -281,7 +310,7 @@ export class URLSessionManager {
 
   static clear(context: common.Context): void {
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     const certPath = pref.getSync(URLSessionManager.KEY_CERT_PATH, '') as string;
     const keyPath = pref.getSync(URLSessionManager.KEY_KEY_PATH, '') as string;
     if (certPath && URLSessionManager.safeAccess(certPath)) {
@@ -302,6 +331,13 @@ export class URLSessionManager {
     if (URLSessionManager.safeAccess(caPath)) {
       try {
         fs.unlinkSync(caPath);
+      } catch (_) {
+        // ignore delete errors
+      }
+    }
+    for (const name of ['websocket_client_cert.pem', 'websocket_client_key.pem']) {
+      try {
+        fs.unlinkSync(`${context.getApplicationContext().filesDir}/ssl_client_cert/${name}`);
       } catch (_) {
         // ignore delete errors
       }
@@ -356,7 +392,7 @@ export class URLSessionManager {
     }
 
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     const headersJson = pref.getSync(URLSessionManager.KEY_HEADERS, '') as string;
     const serverUrlsJson = pref.getSync(URLSessionManager.KEY_SERVER_URLS, '') as string;
 
@@ -393,7 +429,7 @@ export class URLSessionManager {
     }
 
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     const cookiesJson = pref.getSync(URLSessionManager.KEY_COOKIES, '') as string;
     let cookies: StoredCookie[] = [];
 
@@ -438,7 +474,7 @@ export class URLSessionManager {
 
   private static persistCookies(context: common.Context, cookies: StoredCookie[]): void {
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context, prefOptions);
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     pref.putSync(URLSessionManager.KEY_COOKIES, JSON.stringify(cookies));
     pref.deleteSync(URLSessionManager.LEGACY_KEY_TOKEN);
     pref.deleteSync(URLSessionManager.LEGACY_KEY_AUTH_COOKIE);

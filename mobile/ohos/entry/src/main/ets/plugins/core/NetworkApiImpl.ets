@@ -36,6 +36,9 @@ export class NetworkApiImpl extends NetworkApi {
     this.uiCtx = this.isUiContext(context) ? (context as common.UIAbilityContext) : undefined;
     this.appFilesDir = context.getApplicationContext().filesDir;
     console.info(`[NetworkApiImpl] constructor: ctx.filesDir=${context.filesDir} appFilesDir=${this.appFilesDir}`);
+    if (this.uiCtx) {
+      URLSessionManager.migrateLegacyCertificate(context);
+    }
     this.syncStoredCertificateToCurl();
     this.syncCaBundlePathToCurl();
   }
