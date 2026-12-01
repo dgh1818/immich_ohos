@@ -1734,6 +1734,7 @@ describe(MetadataService.name, () => {
 
       expect(mocks.assetJob.getForMetadataExtraction).toHaveBeenCalledWith(asset.id);
       expect(mocks.asset.findLivePhotoMatch).toHaveBeenCalledWith({
+        isOhosLivePhoto: false,
         livePhotoCID: 'CID',
         ownerId: asset.ownerId,
         otherAssetId: asset.id,
@@ -1757,6 +1758,7 @@ describe(MetadataService.name, () => {
 
       expect(mocks.assetJob.getForMetadataExtraction).toHaveBeenCalledWith(asset.id);
       expect(mocks.asset.findLivePhotoMatch).toHaveBeenCalledWith({
+        isOhosLivePhoto: false,
         libraryId: null,
         livePhotoCID: 'CID',
         ownerId: asset.ownerId,
@@ -1803,6 +1805,7 @@ describe(MetadataService.name, () => {
         userId: asset.ownerId,
       });
       expect(mocks.asset.findLivePhotoMatch).toHaveBeenCalledWith({
+        isOhosLivePhoto: false,
         ownerId: asset.ownerId,
         otherAssetId: asset.id,
         livePhotoCID: 'CID',
