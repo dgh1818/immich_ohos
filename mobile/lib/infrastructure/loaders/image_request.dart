@@ -24,10 +24,7 @@ abstract class ImageRequest {
 
   ImageRequest();
 
-  // OHOS fork: an encoded request may explicitly preserve the source dynamic
-  // range or request the SDR -> HLG AI HDR conversion. Raw-pixel loads keep
-  // their native pixel format and use the HDR descriptor only when the native
-  // side marks it.
+  // OHOS fork: preserve the source dynamic range or request AI HDR conversion.
   ui.ImageDynamicRangePolicy? dynamicRangePolicy;
 
   Future<ImageInfo?> load(ImageDecoderCallback decode, {double scale = 1.0});
@@ -62,7 +59,15 @@ abstract class ImageRequest {
             'rowBytes': final int rowBytes,
           }
           when pointer != 0 && width > 0 && height > 0 && rowBytes >= width * 4:
-        return _codecFromDecodedPlatformImage(pointer, width, height, rowBytes, isHdr: info['isHdr'] == true);
+        return _codecFromDecodedPlatformImage(
+          pointer,
+          width,
+          height,
+          rowBytes,
+          isHdr: (info['is10Bit'] as bool?) ?? info['isHdr'] == true,
+          ohosColorSpace: info['colorSpace'] as int?,
+          dynamicRangePolicy: dynamicRangePolicy,
+        );
       case {'pointer': final int pointer} when pointer != 0:
         malloc.free(Pointer<Uint8>.fromAddress(pointer));
         throw const FormatException('Invalid native image buffer metadata');
@@ -183,6 +188,8 @@ abstract class ImageRequest {
     int height,
     int rowBytes, {
     bool isHdr = false,
+    int? ohosColorSpace,
+    ui.ImageDynamicRangePolicy? dynamicRangePolicy,
   }) async {
     final pointer = Pointer<Uint8>.fromAddress(address);
     if (_isCancelled) {
@@ -211,6 +218,7 @@ abstract class ImageRequest {
         height: height,
         rowBytes: rowBytes,
         pixelFormat: isHdr ? ui.PixelFormat.rgba1010102 : ui.PixelFormat.rgba8888,
+        ohosColorSpace: ohosColorSpace,
       );
     } finally {
       buffer.dispose();
@@ -218,7 +226,9 @@ abstract class ImageRequest {
 
     final ui.Codec codec;
     try {
-      codec = await descriptor.instantiateCodec();
+      codec = dynamicRangePolicy == null
+          ? await descriptor.instantiateCodec()
+          : await _instantiateHdrCodec(descriptor, dynamicRangePolicy, null);
     } catch (_) {
       descriptor.dispose();
       rethrow;

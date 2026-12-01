@@ -147,6 +147,8 @@ export class LocalImagesImpl extends LocalImageApiOhos {
           resOut.set("height", res.height);
           resOut.set("rowBytes", res.rowBytes);
           resOut.set("isHdr", res.isHdr);
+          resOut.set("is10Bit", res.is10Bit);
+          resOut.set("colorSpace", res.colorSpace);
           resOut.set("pointer", res.pointer);
           result.success(resOut);
           return;

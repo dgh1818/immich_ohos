@@ -22,6 +22,8 @@ export interface LocalDecodeResult {
   height: number;
   rowBytes: number;
   isHdr: boolean;
+  is10Bit: boolean;
+  colorSpace: number;
 }
 @Concurrent
 export async function decodeThumbhashTask(thumbhash: string): Promise<LocalBufferResult> {
@@ -193,6 +195,12 @@ export async function decodeLocalImageTask(
 
   try {
     const pixelInfo = pixelMap.getImageInfoSync();
+    let colorSpace = 0;
+    try {
+      colorSpace = pixelMap.getColorSpace().getColorSpaceName();
+    } catch (_) {
+      console.warn("LocalImageTask: PixelMap color space is unavailable");
+    }
     const actualWidth = pixelInfo.size.width;
     const actualHeight = pixelInfo.size.height;
     const bytesPerPixel = 4;
@@ -207,7 +215,7 @@ export async function decodeLocalImageTask(
     }
 
     console.info(
-      `LocalImageTask stride debug: reqW=${width} reqH=${height} w=${actualWidth} h=${actualHeight} rowBytes=${rowBytes} stride=${stride} rawStride=${pixelInfo.stride}`,
+      `LocalImageTask stride debug: reqW=${width} reqH=${height} w=${actualWidth} h=${actualHeight} rowBytes=${rowBytes} stride=${stride} rawStride=${pixelInfo.stride} hdr=${pixelInfo.isHdr} pixelFormat=${pixelInfo.pixelFormat} colorSpace=${colorSpace}`,
     );
 
     if (stride < rowBytes) {
@@ -249,6 +257,8 @@ export async function decodeLocalImageTask(
       height: actualHeight,
       rowBytes: rowBytes,
       isHdr: pixelInfo.isHdr,
+      is10Bit: pixelInfo.pixelFormat === image.PixelMapFormat.RGBA_1010102,
+      colorSpace: colorSpace,
     };
   } finally {
     pixelMap.release();
