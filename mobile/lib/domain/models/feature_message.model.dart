@@ -45,8 +45,13 @@ enum FeatureHighlight {
 
 /// The release this batch of highlights was authored for. Content-defined:
 /// bump it only when publishing a new batch, never from the running app version.
-const featureMessageRelease = SemVer(major: 3, minor: 2, patch: 1);
+const featureMessageRelease = SemVer(major: 3, minor: 4, patch: 2);
 
 /// Highlights relevant to the current platform.
-List<FeatureHighlight> get visibleFeatureMessageHighlights =>
-    FeatureHighlight.values.where((h) => h.isVisibleOnCurrentPlatform).toList();
+List<FeatureHighlight> get visibleFeatureMessageHighlights => FeatureHighlight.values
+    .where(
+      (h) =>
+          h.isVisibleOnCurrentPlatform &&
+          (defaultTargetPlatform != .ohos || h == .ohosUpdatesFork || h == .ohosUpdatesUpstream),
+    )
+    .toList();
