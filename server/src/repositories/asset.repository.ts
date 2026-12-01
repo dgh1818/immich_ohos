@@ -73,7 +73,7 @@ interface AssetStatsOptions {
 interface LivePhotoSearchOptions {
   ownerId: string;
   libraryId?: string | null;
-  livePhotoCID: string | null | undefined;
+  livePhotoCID: string;
   otherAssetId: string;
   type: AssetType;
 }
@@ -713,37 +713,24 @@ export class AssetRepository {
       .where('ownerId', '=', asUuid(ownerId))
       .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
       .where('type', '=', type)
-      .where((eb) =>
-        livePhotoCID
-          ? eb('asset_exif.livePhotoCID', '=', livePhotoCID)
-          : sql<boolean>`asset.id = (
-              WITH matches AS (
-                SELECT a.id, a.type, e.make,
-                  regexp_replace(a."originalPath", '[^/]+$', '') = regexp_replace(source."originalPath", '[^/]+$', '') AS sameDir,
-                  a."deletedAt" IS NULL AND a."livePhotoVideoId" IS NULL
-                  AND a.visibility IN (${AssetVisibility.Timeline}, ${AssetVisibility.Archive}) AND e."livePhotoCID" IS NULL
-                  AND e."assetId" IS NOT NULL AND j."metadataExtractedAt" IS NOT NULL AS eligible
-                FROM (SELECT "originalPath", regexp_replace("originalFileName", '[.][^.]*$', '') AS stem
-                      FROM asset WHERE id = ${asUuid(otherAssetId)}) AS source
-                JOIN asset a ON a."ownerId" = ${asUuid(ownerId)}
-                  AND a."libraryId" IS NOT DISTINCT FROM ${libraryId ? asUuid(libraryId) : null}
-                LEFT JOIN asset_exif e ON e."assetId" = a.id
-                LEFT JOIN asset_job_status j ON j."assetId" = a.id
-                WHERE a.type IN (${AssetType.Image}, ${AssetType.Video})
-                  AND f_unaccent(a."originalFileName") LIKE (f_unaccent(source.stem) || '%') ESCAPE ''
-                  AND regexp_replace(a."originalFileName", '[.][^.]*$', '') = source.stem
-              ), preferred AS (
-                SELECT * FROM matches
-                WHERE ${!libraryId} OR sameDir OR NOT EXISTS (SELECT FROM matches WHERE sameDir AND type = ${type})
-              )
-              SELECT id FROM preferred WHERE type = ${type}
-                AND NOT EXISTS (SELECT FROM asset WHERE "livePhotoVideoId" IN (SELECT id FROM preferred))
-                AND (SELECT count(*) = 2 AND bool_and(eligible) AND bool_or(id = ${asUuid(otherAssetId)} AND type <> ${type})
-                  AND bool_or(type = ${AssetType.Image} AND btrim(make) ILIKE 'huawei') FROM preferred)
-            )`,
-      )
+      .where('asset_exif.livePhotoCID', '=', livePhotoCID)
       .limit(1)
       .executeTakeFirst();
+  }
+
+  findLivePhotoCandidates(ownerId: string, libraryId: string | null, name: string) {
+    return this.db
+      .selectFrom('asset')
+      .leftJoin('asset_exif', 'asset.id', 'asset_exif.assetId')
+      .leftJoin('asset_job_status', 'asset.id', 'asset_job_status.assetId')
+      .select(['id', 'ownerId', 'type', 'originalFileName', 'originalPath', 'duration'])
+      .select(['deletedAt', 'visibility', 'livePhotoVideoId', 'asset_exif.assetId as exifAssetId'])
+      .select(['make', 'livePhotoCID', 'metadataExtractedAt'])
+      .where('ownerId', '=', asUuid(ownerId))
+      .$call((qb) => (libraryId ? qb.where('libraryId', '=', asUuid(libraryId)) : qb.where('libraryId', 'is', null)))
+      .where('type', 'in', [AssetType.Image, AssetType.Video])
+      .where(sql<string>`f_unaccent(asset."originalFileName")`, 'like', `${name.replaceAll('_', '\\_')}.%`)
+      .execute();
   }
 
   getStatistics(ownerId: string, { visibility, isFavorite, isTrashed }: AssetStatsOptions): Promise<AssetStats> {
