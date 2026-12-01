@@ -14,6 +14,7 @@ const PUBLIC_PROPERTIES = [
   'map.darkStyle',
   'map.enabled',
   'map.lightStyle',
+  'map.webUsePetalMap',
   'oauth.autoLaunch',
   'oauth.buttonText',
   'oauth.enabled',
@@ -61,6 +62,18 @@ describe('config visibility', () => {
     expect(config.job).toBeUndefined();
     expect(config.image).toBeUndefined();
     expect(config.notifications).toBeUndefined();
+  });
+
+  it('should disable Petal Maps by default and expose no key in public config', () => {
+    const config = mapPublicConfig(defaults);
+
+    expect(defaults.map.webUsePetalMap).toBe(false);
+    expect(config.map).toEqual({
+      enabled: true,
+      lightStyle: defaults.map.lightStyle,
+      darkStyle: defaults.map.darkStyle,
+      webUsePetalMap: false,
+    });
   });
 
   it('should expose only whether smtp is enabled to users', () => {

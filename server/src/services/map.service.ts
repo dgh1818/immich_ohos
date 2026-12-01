@@ -1,11 +1,32 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { AuthDto } from 'src/dtos/auth.dto.js';
-import { MapMarkerDto, MapMarkerResponseDto, MapReverseGeocodeDto } from 'src/dtos/map.dto.js';
+import { MapMarkerDto, MapMarkerResponseDto, MapReverseGeocodeDto, PetalMapKeyResponseDto } from 'src/dtos/map.dto.js';
 import { BaseService } from 'src/services/base.service.js';
 import { getMyPartnerIds } from 'src/utils/asset.util.js';
 
 @Injectable()
 export class MapService extends BaseService {
+  async getPetalMapKey(): Promise<PetalMapKeyResponseDto> {
+    const { map } = await this.getConfig({ withCache: false });
+    if (!map.enabled || !map.webUsePetalMap) {
+      throw new ForbiddenException('Petal Maps is disabled');
+    }
+
+    const key = process.env.PETALMAP_WEB_KEY?.trim();
+    if (!key) {
+      throw new ServiceUnavailableException('Petal Maps key is not configured');
+    }
+
+    try {
+      return {
+        key,
+        coordinateRegion: await this.mapRepository.getPetalMapRegion(),
+      };
+    } catch {
+      throw new ServiceUnavailableException('Petal Maps coordinate region is unavailable');
+    }
+  }
+
   async getMapMarkers(auth: AuthDto, options: MapMarkerDto): Promise<MapMarkerResponseDto[]> {
     const userIds = [auth.user.id];
     if (options.withPartners) {

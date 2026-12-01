@@ -8009,6 +8009,46 @@
         "x-immich-state": "Stable"
       }
     },
+    "/map/petal-map-key": {
+      "get": {
+        "operationId": "getPetalMapKey",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PetalMapKeyResponseDto"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Retrieve the Petal Maps web API key",
+        "tags": [
+          "Map"
+        ],
+        "x-immich-history": [
+          {
+            "version": "v3.4.2",
+            "state": "Added"
+          }
+        ],
+        "x-immich-permission": "map.read"
+      }
+    },
     "/map/reverse-geocode": {
       "get": {
         "description": "Retrieve location information (e.g., city, country) for given latitude and longitude coordinates.",
@@ -20081,12 +20121,17 @@
             "description": "Light map style URL",
             "format": "uri",
             "type": "string"
+          },
+          "webUsePetalMap": {
+            "description": "Use Petal Maps on the web",
+            "type": "boolean"
           }
         },
         "required": [
           "darkStyle",
           "enabled",
-          "lightStyle"
+          "lightStyle",
+          "webUsePetalMap"
         ],
         "type": "object"
       },
@@ -26660,6 +26705,21 @@
         },
         "type": "array"
       },
+      "PetalMapKeyResponseDto": {
+        "properties": {
+          "coordinateRegion": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "coordinateRegion",
+          "key"
+        ],
+        "type": "object"
+      },
       "PinCodeChangeDto": {
         "properties": {
           "newPinCode": {
@@ -26990,12 +27050,17 @@
             "description": "Light map style URL",
             "format": "uri",
             "type": "string"
+          },
+          "webUsePetalMap": {
+            "description": "Use Petal Maps on the web",
+            "type": "boolean"
           }
         },
         "required": [
           "darkStyle",
           "enabled",
-          "lightStyle"
+          "lightStyle",
+          "webUsePetalMap"
         ],
         "type": "object"
       },
@@ -34383,12 +34448,17 @@
             "description": "Light map style URL",
             "format": "uri",
             "type": "string"
+          },
+          "webUsePetalMap": {
+            "description": "Use Petal Maps on the web",
+            "type": "boolean"
           }
         },
         "required": [
           "darkStyle",
           "enabled",
-          "lightStyle"
+          "lightStyle",
+          "webUsePetalMap"
         ],
         "type": "object"
       },

@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Query } from '@nestjs/common';
+import { Controller, Get, Header, HttpCode, HttpStatus, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Endpoint, HistoryBuilder } from 'src/decorators.js';
 import type { AuthDto } from 'src/dtos/auth.dto.js';
@@ -7,6 +7,7 @@ import {
   MapMarkerResponseDto,
   MapReverseGeocodeDto,
   MapReverseGeocodeResponseDto,
+  PetalMapKeyResponseDto,
 } from 'src/dtos/map.dto.js';
 import { ApiTag, Permission } from 'src/enum.js';
 import { Auth, Authenticated } from 'src/middleware/auth.guard.js';
@@ -16,6 +17,17 @@ import { MapService } from 'src/services/map.service.js';
 @Controller('map')
 export class MapController {
   constructor(private service: MapService) {}
+
+  @Get('petal-map-key')
+  @Authenticated({ permission: Permission.MapRead })
+  @Header('Cache-Control', 'private, no-store')
+  @Endpoint({
+    summary: 'Retrieve the Petal Maps web API key',
+    history: new HistoryBuilder().added('v3.4.2'),
+  })
+  getPetalMapKey(): Promise<PetalMapKeyResponseDto> {
+    return this.service.getPetalMapKey();
+  }
 
   @Get('markers')
   @Authenticated({ permission: Permission.MapRead })

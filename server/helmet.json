@@ -2,17 +2,21 @@
   "contentSecurityPolicy": {
     "directives": {
       "default-src": ["'self'"],
-      "script-src": ["'self'", "'wasm-unsafe-eval'", "https://www.gstatic.com"],
-      "style-src": ["'self'"],
+      "script-src": ["'self'", "'wasm-unsafe-eval'", "https://www.gstatic.com", "https://mapapi.cloud.huawei.com", "https://mapstaticres-drcn.dbankcdn.cn"],
+      "style-src": ["'self'", "https://mapstaticres-drcn.dbankcdn.cn"],
       "style-src-attr": ["'unsafe-inline'"],
-      "img-src": ["'self'", "data:", "blob:"],
+      "img-src": ["'self'", "data:", "blob:", "https://mapstaticres-drcn.dbankcdn.cn", "https://map-drcn.platform.dbankcloud.cn"],
       "media-src": ["'self'", "data:", "blob:"],
       "connect-src": [
         "'self'",
         "blob:",
         "https://pay.futo.org",
         "https://static.immich.cloud",
-        "https://tiles.immich.cloud"
+        "https://tiles.immich.cloud",
+        "https://mapapi.cloud.huawei.com",
+        "https://mapstaticres-drcn.dbankcdn.cn",
+        "https://map-drcn.platform.dbankcloud.cn",
+        "https://maprastertile-drcn.dbankcdn.cn"
       ],
       "worker-src": ["'self'", "blob:"],
       "frame-src": ["'none'"],

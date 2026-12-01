@@ -45,6 +45,7 @@ interface CountryNames {
 @Injectable()
 export class MapRepository {
   private countryNames?: Promise<CountryNames>;
+  private petalMapRegion?: Promise<string>;
 
   constructor(
     private configRepository: ConfigRepository,
@@ -74,6 +75,35 @@ export class MapRepository {
     });
 
     this.logger.log('Geodata import completed');
+  }
+
+  getPetalMapRegion(): Promise<string> {
+    this.petalMapRegion ??= readFile(
+      this.configRepository.getEnv().resourcePaths.geodata.naturalEarthCountriesPath,
+      'utf8',
+    )
+      .then((data) => {
+        const collection = JSON.parse(data) as {
+          features: { properties: { ADM0_A3: string }; geometry: { type: string; coordinates: unknown } }[];
+        };
+        const codes = new Set(['CHN', 'HKG', 'MAC']);
+        const regions = collection.features.filter(({ properties }) => codes.has(properties.ADM0_A3));
+        if (
+          new Set(regions.map(({ properties }) => properties.ADM0_A3)).size !== codes.size ||
+          regions.some(
+            ({ geometry }) =>
+              !['Polygon', 'MultiPolygon'].includes(geometry?.type) || !Array.isArray(geometry.coordinates),
+          )
+        ) {
+          throw new Error('Petal Maps coordinate regions are unavailable');
+        }
+        return JSON.stringify(regions.map(({ geometry }) => geometry));
+      })
+      .catch((error: unknown) => {
+        this.petalMapRegion = undefined;
+        throw error;
+      });
+    return this.petalMapRegion;
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })

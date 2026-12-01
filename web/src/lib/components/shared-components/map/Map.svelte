@@ -10,7 +10,9 @@
 
 <script lang="ts">
   import OnEvents from '#lib/components/OnEvents.svelte';
+  import PetalMapLayer from '#lib/components/shared-components/map/PetalMapLayer.svelte';
   import { assetViewerManager } from '#lib/managers/asset-viewer-manager.svelte.ts';
+  import { authManager } from '#lib/managers/auth-manager.svelte.ts';
   import MapSettingsModal from '#lib/modals/MapSettingsModal.svelte';
   import { createPreloadedQuery } from '#lib/queries/client.ts';
   import { getPublicConfigQuery } from '#lib/queries/config-public.query.ts';
@@ -31,6 +33,7 @@
     type LngLatLike,
     type Map,
     type MapMouseEvent,
+    type StyleSpecification,
   } from 'maplibre-gl';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { t } from 'svelte-i18n';
@@ -113,9 +116,44 @@
   let map: Map | undefined = $state();
   let marker: Marker | null = null;
   let abortController: AbortController;
+  let globeControl: GlobeControl | undefined = $state();
+  let petalPreparing = $state(false);
+  let petalReady = $state(false);
+  let petalFailed = $state(false);
+  let isPetalAligned: ((point: { lat: number; lng: number }) => boolean) | undefined;
 
   const mapTheme = $derived($mapSettings.allowDarkMode ? themeManager.value : Theme.Light);
-  const styleUrl = $derived(mapTheme === Theme.Dark ? publicConfig.map.darkStyle : publicConfig.map.lightStyle);
+  const petalEnabled = $derived(
+    publicConfig.map.webUsePetalMap && authManager.authenticated && !authManager.isSharedLink,
+  );
+  const transparentStyle: StyleSpecification = { version: 8, sources: {}, layers: [] };
+  const styleUrl = $derived(
+    petalReady || petalPreparing
+      ? transparentStyle
+      : mapTheme === Theme.Dark
+        ? publicConfig.map.darkStyle
+        : publicConfig.map.lightStyle,
+  );
+
+  $effect(() => {
+    if (!petalEnabled) {
+      petalPreparing = false;
+      petalReady = false;
+      petalFailed = false;
+      isPetalAligned = undefined;
+    }
+  });
+
+  $effect(() => {
+    if (!map || !globeControl) {
+      return;
+    }
+    if (petalReady && map.hasControl(globeControl)) {
+      map.removeControl(globeControl);
+    } else if (!petalReady && !map.hasControl(globeControl)) {
+      map.addControl(globeControl, 'top-left');
+    }
+  });
 
   export function addClipMapMarker(lng: number, lat: number) {
     if (!map) {
@@ -175,6 +213,10 @@
     }
 
     const { lng, lat } = event.lngLat;
+    if (petalReady && isPetalAligned && !isPetalAligned({ lng, lat })) {
+      handlePetalFailure();
+      return;
+    }
     onClickPoint({ lng, lat });
 
     if (marker) {
@@ -184,6 +226,13 @@
     if (map) {
       marker = new Marker().setLngLat([lng, lat]).addTo(map);
     }
+  }
+
+  function handlePetalFailure() {
+    petalPreparing = false;
+    petalReady = false;
+    petalFailed = true;
+    isPetalAligned = undefined;
   }
 
   type FeaturePoint = Feature<Point, { id: string; city: string | null; state: string | null; country: string | null }>;
@@ -303,6 +352,11 @@
   });
 
   $effect(() => {
+    if (petalPreparing && map && !map.getStyle()) {
+      // A not-yet-loaded style would defer transformStyle until its own load event.
+      map.setStyle(transparentStyle, { diff: false });
+      return;
+    }
     map?.setStyle(styleUrl, {
       transformStyle: (previousStyle, nextStyle) => {
         if (previousStyle) {
@@ -377,7 +431,7 @@
   <MapLibre
     {hash}
     style=""
-    class="h-full {rounded ? 'rounded-2xl' : 'rounded-none'}"
+    class="h-full {rounded ? 'rounded-2xl' : 'rounded-none'} {petalEnabled && !petalFailed ? 'isolate' : ''}"
     {zoom}
     {center}
     bounds={initialBounds}
@@ -389,12 +443,27 @@
       event.on('click', handleMapClick);
       event.on('moveend', handleMoveEnd);
       if (!simplified) {
-        event.addControl(new GlobeControl(), 'top-left');
+        globeControl = new GlobeControl();
+        event.addControl(globeControl, 'top-left');
       }
     }}
     bind:map
   >
     {#snippet children({ map }: { map: Map })}
+      {#if petalEnabled && !petalFailed}
+        <PetalMapLayer
+          {map}
+          dark={mapTheme === Theme.Dark}
+          markers={mapMarkers}
+          onPrepare={() => (petalPreparing = true)}
+          onReady={(isAligned) => {
+            isPetalAligned = isAligned;
+            petalReady = true;
+            petalPreparing = false;
+          }}
+          onFailure={handlePetalFailure}
+        />
+      {/if}
       {#if showSimpleControls}
         <NavigationControl position="top-left" showCompass={!simplified} />
 

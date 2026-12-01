@@ -263,6 +263,8 @@ export type AdminConfigMapDto = {
     enabled: boolean;
     /** Light map style URL */
     lightStyle: string;
+    /** Use Petal Maps on the web */
+    webUsePetalMap: boolean;
 };
 export type AdminConfigFacesDto = {
     /** Import */
@@ -1621,6 +1623,8 @@ export type UserConfigMapDto = {
     enabled: boolean;
     /** Light map style URL */
     lightStyle: string;
+    /** Use Petal Maps on the web */
+    webUsePetalMap: boolean;
 };
 export type UserConfigSmtpDto = {
     /** Whether SMTP email notifications are enabled */
@@ -1897,6 +1901,10 @@ export type ValidateLibraryImportPathResponseDto = {
 export type ValidateLibraryResponseDto = {
     /** Validation results for import paths */
     importPaths?: ValidateLibraryImportPathResponseDto[];
+};
+export type PetalMapKeyResponseDto = {
+    coordinateRegion: string;
+    key: string;
 };
 export type MapReverseGeocodeResponseDto = {
     /** City name */
@@ -2261,6 +2269,8 @@ export type PublicConfigMapDto = {
     enabled: boolean;
     /** Light map style URL */
     lightStyle: string;
+    /** Use Petal Maps on the web */
+    webUsePetalMap: boolean;
 };
 export type PublicConfigOAuthDto = {
     /** Auto launch */
@@ -5803,6 +5813,17 @@ export function getMapMarkers({ fileCreatedAfter, fileCreatedBefore, isArchived,
         withPartners,
         withSharedAlbums
     }))}`, {
+        ...opts
+    }));
+}
+/**
+ * Retrieve the Petal Maps web API key
+ */
+export function getPetalMapKey(opts?: Oazapfts.RequestOpts) {
+    return oazapfts.ok(oazapfts.fetchJson<{
+        status: 200;
+        data: PetalMapKeyResponseDto;
+    }>("/map/petal-map-key", {
         ...opts
     }));
 }

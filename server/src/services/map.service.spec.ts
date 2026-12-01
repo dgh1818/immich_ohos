@@ -1,3 +1,4 @@
+import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { MapService } from 'src/services/map.service.js';
 import { AlbumFactory } from 'test/factories/album.factory.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
@@ -13,6 +14,76 @@ describe(MapService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(MapService));
+  });
+
+  describe('getPetalMapKey', () => {
+    beforeEach(() => {
+      vi.stubEnv('PETALMAP_WEB_KEY', 'test-key');
+      mocks.systemMetadata.get.mockResolvedValue({});
+      mocks.map.getPetalMapRegion.mockResolvedValue('[]');
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+
+    it('should reject the default configuration', async () => {
+      await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('should reject when the map is disabled even if Petal Maps is enabled', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { enabled: false, webUsePetalMap: true } });
+
+      await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it.each([undefined, '', '   '])('should return 503 for a missing or empty web key: %s', async (key) => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
+      vi.stubEnv('PETALMAP_WEB_KEY', key);
+
+      await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('should not expose the reverse geocoding keys when the web key is missing', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
+      vi.stubEnv('PETALMAP_WEB_KEY', undefined);
+      vi.stubEnv('PETALMAP_GEOCODE_KEYS', 'server-key');
+
+      await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('should return the trimmed web key without logging it', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
+      vi.stubEnv('PETALMAP_WEB_KEY', ' web-key  ');
+
+      await expect(sut.getPetalMapKey()).resolves.toEqual({ key: 'web-key', coordinateRegion: '[]' });
+      expect(
+        JSON.stringify([
+          mocks.logger.debug.mock.calls,
+          mocks.logger.log.mock.calls,
+          mocks.logger.warn.mock.calls,
+          mocks.logger.error.mock.calls,
+          mocks.logger.verbose.mock.calls,
+        ]),
+      ).not.toContain('web-key');
+    });
+
+    it('should reject immediately after the setting is disabled', async () => {
+      mocks.systemMetadata.get
+        .mockResolvedValueOnce({ map: { webUsePetalMap: true } })
+        .mockResolvedValueOnce({ map: { webUsePetalMap: false } });
+
+      await expect(sut.getPetalMapKey()).resolves.toEqual({ key: 'test-key', coordinateRegion: '[]' });
+      await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('should fall back when the coordinate regions are unavailable', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
+      mocks.map.getPetalMapRegion.mockRejectedValue(new Error('missing geodata'));
+
+      await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
   });
 
   describe('getMapMarkers', () => {

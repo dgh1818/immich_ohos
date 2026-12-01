@@ -17,6 +17,10 @@ const MapReverseGeocodeResponseSchema = z
   })
   .meta({ id: 'MapReverseGeocodeResponseDto' });
 
+const PetalMapKeyResponseSchema = z
+  .object({ key: z.string(), coordinateRegion: z.string() })
+  .meta({ id: 'PetalMapKeyResponseDto' });
+
 const MapMarkerSchema = z
   .object({
     isArchived: stringToBool.optional().describe('Filter by archived status'),
@@ -43,3 +47,4 @@ export class MapReverseGeocodeDto extends createZodDto(MapReverseGeocodeSchema) 
 export class MapReverseGeocodeResponseDto extends createZodDto(MapReverseGeocodeResponseSchema) {}
 export class MapMarkerDto extends createZodDto(MapMarkerSchema) {}
 export class MapMarkerResponseDto extends createZodDto(MapMarkerResponseSchema) {}
+export class PetalMapKeyResponseDto extends createZodDto(PetalMapKeyResponseSchema) {}

@@ -257,6 +257,8 @@
     "map_settings": "Map",
     "map_settings_description": "Manage map settings",
     "map_style_description": "URL to a style.json map theme",
+    "map_web_petal": "Use Petal Maps on the web",
+    "map_web_petal_description": "Load Huawei's dynamic map using PETALMAP_WEB_KEY. Map Kit access is required, and this web key is visible in browsers.",
     "memory_cleanup_job": "Memory cleanup",
     "memory_generate_job": "Memory generation",
     "metadata_extraction_job": "Extract metadata",
