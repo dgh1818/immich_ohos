@@ -100,7 +100,8 @@
       }
       const { lat, lng } = map.getCenter();
       petal.setCenter(toPetal([{ lat, lng }])[0]);
-      petal.setHeading((map.getBearing() + 360) % 360);
+      // MapLibre bearing and the SDK's view rotation use opposite directions.
+      petal.setHeading((360 - map.getBearing()) % 360);
       view.setZoom(Math.max(2, Math.min(20, map.getZoom() + zoomOffset)));
       engine.renderSync();
     };
