@@ -54,7 +54,6 @@
     let rasterLoaded = false;
     let tileLoaded = false;
     let stopWatchingTiles: (() => void) | undefined;
-    let frame = 0;
     let verificationTimer: ReturnType<typeof setTimeout> | undefined;
     let zoomOffset = 1;
     let coordinates: ReturnType<typeof createPetalCoordinateConverter> | undefined;
@@ -91,23 +90,27 @@
       if (!petal) {
         return;
       }
+      // HWMap.setZoom animates for 250 ms, so it cannot follow MapLibre's camera
+      // during a gesture. Use the SDK's view for immediate updates and fail back
+      // to the original map if a future SDK no longer exposes it.
+      const engine = petal.rMap?.map;
+      const view = engine?.getView?.();
+      if (!view?.setZoom || !engine?.renderSync) {
+        throw new Error('Unable to synchronize Huawei Maps');
+      }
       const { lat, lng } = map.getCenter();
       petal.setCenter(toPetal([{ lat, lng }])[0]);
       petal.setHeading((map.getBearing() + 360) % 360);
-      petal.setZoom(Math.max(2, Math.min(20, map.getZoom() + zoomOffset)));
+      view.setZoom(Math.max(2, Math.min(20, map.getZoom() + zoomOffset)));
+      engine.renderSync();
     };
 
     const scheduleSync = () => {
       clearTimeout(verificationTimer);
-      if (!frame) {
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          try {
-            syncCamera();
-          } catch {
-            onFailure();
-          }
-        });
+      try {
+        syncCamera();
+      } catch {
+        onFailure();
       }
     };
 
@@ -224,7 +227,6 @@
 
     const verifyAlignment = () => {
       clearTimeout(verificationTimer);
-      // Huawei's setZoom animates after MapLibre's moveend.
       verificationTimer = setTimeout(() => {
         if (!destroyed && petal) {
           try {
@@ -361,7 +363,6 @@
       verifyMarkers = undefined;
       controller.abort();
       stopWatchingTiles?.();
-      cancelAnimationFrame(frame);
       clearTimeout(verificationTimer);
       map.off('move', scheduleSync);
       map.off('resize', resize);

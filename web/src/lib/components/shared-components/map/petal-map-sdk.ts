@@ -4,6 +4,12 @@ export interface PetalPoint {
 }
 
 export interface PetalMap {
+  rMap?: {
+    map?: {
+      getView?: () => { setZoom?: (zoom: number) => void };
+      renderSync?: () => void;
+    };
+  };
   setCenter(point: PetalPoint): void;
   setZoom(zoom: number): void;
   setHeading(heading: number): void;
