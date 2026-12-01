@@ -188,7 +188,7 @@ export class MetadataService extends BaseService {
       libraryId: asset.libraryId,
       otherAssetId: asset.id,
       type: otherType,
-      ...(isOhosLivePhoto && { isOhosLivePhoto }),
+      isOhosLivePhoto,
     });
 
     if (!match) {
@@ -319,11 +319,12 @@ export class MetadataService extends BaseService {
     };
 
     const { name } = parse(asset.originalFileName);
-    const isOhosPhoto = asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei';
-    const isOhosVideo =
-      asset.type === AssetType.Video && format?.hasOhosLivePhotoTag && format.duration > 0 && format.duration <= 10;
-    const isOhosLivePhoto =
-      !exifData.livePhotoCID && /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name) && (isOhosPhoto || isOhosVideo);
+    const isOhosFilename = /^IMG_\d{8}_\d{6}(?:_\d+)?$/.test(name);
+    const isOhosPhoto =
+      isOhosFilename && asset.type === AssetType.Image && exifData.make?.trim().toLowerCase() === 'huawei';
+    const isOhosVideoFormat = format?.hasOhosLivePhotoTag && format.duration > 0 && format.duration <= 10;
+    const isOhosVideo = isOhosFilename && asset.type === AssetType.Video && isOhosVideoFormat;
+    const isOhosLivePhoto = !exifData.livePhotoCID && (isOhosPhoto || isOhosVideo);
     if (isOhosLivePhoto) {
       const pathStem = asset.originalPath.slice(0, asset.originalPath.length - parse(asset.originalPath).ext.length);
       exifData.livePhotoCID = `immich:ohos:v1:${this.cryptoRepository.hashSha256(pathStem).toString('hex')}`;
