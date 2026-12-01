@@ -1,18 +1,14 @@
 #
-# WARNING: To install Immich, follow our guide: https://docs.immich.app/install/docker-compose
-#
-# Make sure to use the docker-compose.yml of the current release:
-#
-# https://github.com/immich-app/immich/releases/latest/download/docker-compose.yml
-#
-# The compose file on main may not be compatible with the latest release.
+# Use the Compose file and example.env from the same OHOS release:
+# https://github.com/dgh1818/immich_ohos/releases
+# Pin the OHOS server and official machine-learning images to matching versions.
 
 name: immich
 
 services:
   immich-server:
     container_name: immich_server
-    image: docker.io/dgh18/immich-server:${IMMICH_SERVER_VERSION:-v3.4.2-ohos-v0.0.9}
+    image: docker.io/dgh18/immich-server:${IMMICH_SERVER_VERSION:-v3.4.2-ohos-v0.0.10}
     # extends:
     #   file: hwaccel.transcoding.yml
     #   service: cpu # set to one of [nvenc, quicksync, rkmpp, vaapi, vaapi-wsl] for accelerated transcoding

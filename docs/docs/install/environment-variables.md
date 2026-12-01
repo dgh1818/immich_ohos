@@ -17,15 +17,32 @@ If this does not work, try running `docker compose up -d --force-recreate`.
 
 ## Docker Compose
 
-| Variable           | Description                     | Default | Containers               |
-| :----------------- | :------------------------------ | :-----: | :----------------------- |
-| `IMMICH_VERSION`   | Image tags                      |  `v3`   | server, machine learning |
-| `UPLOAD_LOCATION`  | Host path for uploads           |         | server                   |
-| `DB_DATA_LOCATION` | Host path for Postgres database |         | database                 |
+| Variable                | Description                         |        Default        | Containers       |
+| :---------------------- | :---------------------------------- | :-------------------: | :--------------- |
+| `IMMICH_SERVER_VERSION` | OHOS fork server image tag          | `v3.4.2-ohos-v0.0.10` | server           |
+| `IMMICH_VERSION`        | Official machine-learning image tag |       `v3.4.2`        | machine learning |
+| `UPLOAD_LOCATION`       | Host path for uploads               |                       | server           |
+| `DB_DATA_LOCATION`      | Host path for Postgres database     |                       | database         |
 
 :::tip
 These environment variables are used by the `docker-compose.yml` file and do **NOT** affect the containers directly.
+The upstream official Compose file uses `IMMICH_VERSION` for both server and machine learning; the OHOS templates use the two image variables shown above.
 :::
+
+## OHOS fork features
+
+These optional variables are passed to the server container through its `env_file`. They default to disabled or empty values in the [example environment file](https://github.com/dgh1818/immich_ohos/blob/v2.4.1-ohos-hdr/docker/example.env).
+
+| Variable                | Description                                                                        |
+| :---------------------- | :--------------------------------------------------------------------------------- |
+| `PETALMAP_WEB_KEY`      | Petal Maps JavaScript key for the optional web map; visible to signed-in browsers. |
+| `GEOCODE_WITH_PETALMAP` | Set to `true` to enable Petal Maps reverse geocoding.                              |
+| `PETALMAP_GEOCODE_KEYS` | Petal Maps reverse-geocoding keys, separated by commas when using more than one.   |
+| `GEOCODE_WITH_AMAP`     | Set to `true` to enable Amap reverse geocoding.                                    |
+| `AMAP_GEOCODE_KEYS`     | Amap reverse-geocoding keys.                                                       |
+| `CUVA_TO_ISO_HDR`       | Set to `true` to convert supported Huawei CUVA HDR originals to ISO HDR.           |
+
+The web map switch is in the administrator's map settings and is off by default. The web and reverse-geocoding variables may use the same key when the necessary Huawei services are enabled.
 
 ## General
 

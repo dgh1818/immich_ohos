@@ -10,6 +10,11 @@ You can see versions that had breaking changes [here][breaking].
 
 When a new version of Immich is [released][releases], you should read the release notes and account for any breaking changes noted (as mentioned above).
 If you use `IMMICH_VERSION` in your `.env` file, it will need to be updated to the latest or desired version.
+
+:::note OHOS fork
+For this fork's Compose templates, update `IMMICH_SERVER_VERSION` to the desired OHOS server tag and `IMMICH_VERSION` to its matching official machine-learning version. Read the [OHOS release notes](https://github.com/dgh1818/immich_ohos/releases) and back up the database and media before switching images. See the [database migration guide](https://github.com/dgh1818/immich_ohos/blob/v2.4.1-ohos-hdr/docker/ohos-database-repair.md) for historical fork migration records and official-version switches.
+:::
+
 After that, the application can be upgraded and restarted with the following commands, run in the directory with the `docker-compose.yml` file:
 
 ```bash title="Upgrade and restart Immich"
