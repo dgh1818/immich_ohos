@@ -21,6 +21,7 @@ import { SystemMetadataRepository } from 'src/repositories/system-metadata.repos
 import type { VideoInterfaces } from 'src/types.js';
 import { getAssetFile } from 'src/utils/asset.util.js';
 import { getConfig } from 'src/utils/config.js';
+import { mimeTypes } from 'src/utils/mime-types.js';
 
 export interface MoveRequest {
   entityId: string;
@@ -164,11 +165,14 @@ export class StorageCore {
   async moveAssetImage(asset: StorageAsset, fileType: AssetFileType, format: ImageFormat) {
     const { id: entityId, files } = asset;
     const oldFile = getAssetFile(files, fileType, { isEdited: false });
+    const currentFormat = Object.values(ImageFormat).find(
+      (candidate) => oldFile && mimeTypes.lookup(oldFile.path) === mimeTypes.lookup(`image.${candidate}`),
+    );
     return this.moveFile({
       entityId,
       pathType: fileType,
       oldPath: oldFile?.path || null,
-      newPath: StorageCore.getImagePath(asset, { fileType, format, isEdited: false }),
+      newPath: StorageCore.getImagePath(asset, { fileType, format: currentFormat ?? format, isEdited: false }),
     });
   }
 

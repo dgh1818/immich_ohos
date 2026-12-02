@@ -295,24 +295,41 @@ export class MediaService extends BaseService {
     const { info, data, colorspace, generateFullsize, convertFullsize, extracted, isTransparent } =
       await this.extractOriginalImage(asset, image, useEdits);
 
-    const previewFormat = image.preview.format;
+    let hdrThumbnails: [Buffer, Buffer] | undefined;
+    if (
+      !useEdits &&
+      !extracted &&
+      asset.exifInfo.projectionType !== 'EQUIRECTANGULAR' &&
+      mimeTypes.lookup(asset.originalPath) === 'image/jpeg' &&
+      (await this.mediaRepository.hasGainMap(asset.originalPath))
+    ) {
+      try {
+        hdrThumbnails = await Promise.all([
+          this.mediaRepository.generateHdrThumbnail(asset.originalPath, image.thumbnail),
+          this.mediaRepository.generateHdrThumbnail(asset.originalPath, image.preview),
+        ]);
+      } catch (error) {
+        this.logger.warn(`Could not generate HDR thumbnails for asset ${asset.id}, falling back to SDR: ${error}`);
+      }
+    }
+    const previewFormat = hdrThumbnails ? ImageFormat.Jpeg : image.preview.format;
     this.warnOnTransparencyLoss(isTransparent, previewFormat, asset.id);
 
-    const thumbnailFormat = image.thumbnail.format;
+    const thumbnailFormat = hdrThumbnails ? ImageFormat.Jpeg : image.thumbnail.format;
     this.warnOnTransparencyLoss(isTransparent, thumbnailFormat, asset.id);
 
     const previewFile = this.getImageFile(asset, {
       fileType: AssetFileType.Preview,
       format: previewFormat,
       isEdited: useEdits,
-      isProgressive: !!image.preview.progressive && previewFormat === ImageFormat.Jpeg,
+      isProgressive: !hdrThumbnails && !!image.preview.progressive && previewFormat === ImageFormat.Jpeg,
       isTransparent,
     });
     const thumbnailFile = this.getImageFile(asset, {
       fileType: AssetFileType.Thumbnail,
       format: thumbnailFormat,
       isEdited: useEdits,
-      isProgressive: !!image.thumbnail.progressive && thumbnailFormat === ImageFormat.Jpeg,
+      isProgressive: !hdrThumbnails && !!image.thumbnail.progressive && thumbnailFormat === ImageFormat.Jpeg,
       isTransparent,
     });
     this.storageCore.ensureFolders(previewFile.path);
@@ -324,13 +341,24 @@ export class MediaService extends BaseService {
       ...image.thumbnail,
       ...baseOptions,
       format: thumbnailFormat,
+      progressive: !hdrThumbnails && image.thumbnail.progressive,
       decodingTier: THUMBNAIL_DECODING_TIER,
     } as const;
-    const previewOptions = { ...image.preview, ...baseOptions, format: previewFormat, decodingTier: 0 } as const;
+    const previewOptions = {
+      ...image.preview,
+      ...baseOptions,
+      format: previewFormat,
+      progressive: !hdrThumbnails && image.preview.progressive,
+      decodingTier: 0,
+    } as const;
     const promises = [
       this.mediaRepository.generateThumbhash(decoded, baseOptions),
-      this.mediaRepository.generateThumbnail(decoded, thumbnailOptions, thumbnailFile.path),
-      this.mediaRepository.generateThumbnail(decoded, previewOptions, previewFile.path),
+      hdrThumbnails
+        ? this.mediaRepository.writeHdrThumbnail(thumbnailFile.path, hdrThumbnails[0])
+        : this.mediaRepository.generateThumbnail(decoded, thumbnailOptions, thumbnailFile.path),
+      hdrThumbnails
+        ? this.mediaRepository.writeHdrThumbnail(previewFile.path, hdrThumbnails[1])
+        : this.mediaRepository.generateThumbnail(decoded, previewOptions, previewFile.path),
     ];
 
     let fullsizeFile: UpsertFileOptions | undefined;

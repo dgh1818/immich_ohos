@@ -4,6 +4,7 @@ import ffmpeg, { FfprobeData, FfprobeStream } from 'fluent-ffmpeg';
 import { camelCase, upperFirst } from 'lodash-es';
 import { Duration } from 'luxon';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { Writable } from 'node:stream';
 import sharp, { Sharp } from 'sharp';
@@ -176,6 +177,48 @@ export class MediaRepository {
     }
 
     return pipeline;
+  }
+
+  async hasGainMap(input: string): Promise<boolean> {
+    try {
+      const metadata = await sharp(input, { failOn: 'error', limitInputPixels: false }).metadata();
+      return !!metadata.gainMap?.image;
+    } catch (error) {
+      this.logger.warn(`Could not inspect image gain map: ${error}`);
+      return false;
+    }
+  }
+
+  async generateHdrThumbnail(input: string, options: { size: number; quality: number }): Promise<Buffer> {
+    const { orientation } = await sharp(input, { failOn: 'error', limitInputPixels: false }).metadata();
+    let pipeline = (sharp(input, { failOn: 'error', limitInputPixels: false }) as Sharp & { keepGainMap(): Sharp })
+      .keepGainMap()
+      .keepIccProfile();
+    if (orientation && orientation !== 1) {
+      pipeline = pipeline.withExif({ IFD0: { Orientation: String(orientation) } });
+    }
+    const result = await pipeline
+      .resize(options.size, options.size, { fit: 'outside', withoutEnlargement: true })
+      .jpeg({ quality: options.quality })
+      .toBuffer();
+    const metadata = await sharp(result).metadata();
+    if (!metadata.gainMap?.image) {
+      throw new Error('Generated JPEG does not contain a gain map');
+    }
+    if (orientation && orientation !== 1 && metadata.orientation !== orientation) {
+      throw new Error('Generated JPEG has an incorrect orientation');
+    }
+    return result;
+  }
+
+  async writeHdrThumbnail(output: string, data: Buffer): Promise<void> {
+    const temporary = `${output}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(temporary, data, { flag: 'wx' });
+      await fs.rename(temporary, output);
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
   }
 
   async generateThumbnail(image: Bitmap, options: GenerateThumbnailOptions, output: string): Promise<void> {
