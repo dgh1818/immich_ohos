@@ -10,12 +10,14 @@ import {
   AssetType,
   AssetVisibility,
   AudioCodec,
+  ColorTransfer,
   Colorspace,
   ExifOrientation,
   ImageFormat,
   JobName,
   JobStatus,
   RawExtractedFormat,
+  ToneMapping,
   TranscodeHardwareAcceleration,
   TranscodePolicy,
   VideoCodec,
@@ -624,6 +626,44 @@ describe(MediaService.name, () => {
           isTransparent: false,
         },
       ]);
+    });
+
+    it.each([
+      ['DJI HLG', 'DJI_001.MP4', ColorTransfer.AribStdB67, ToneMapping.Hable, 'tonemap=mobius'],
+      ['lowercase DJI HLG', 'dji_001.mp4', ColorTransfer.AribStdB67, ToneMapping.Hable, 'tonemap=mobius'],
+      ['Huawei HLG', 'VID_001.mp4', ColorTransfer.AribStdB67, ToneMapping.Hable, 'tonemap=hable'],
+      ['DJI PQ', 'DJI_001.MP4', ColorTransfer.Smpte2084, ToneMapping.Hable, 'tonemap=hable'],
+      ['DJI SDR', 'DJI_001.MP4', ColorTransfer.Bt709, ToneMapping.Hable, null],
+      ['DJI HLG with mapping disabled', 'DJI_001.MP4', ColorTransfer.AribStdB67, ToneMapping.Disabled, null],
+      [
+        'DJI HLG with Reinhard selected',
+        'DJI_001.MP4',
+        ColorTransfer.AribStdB67,
+        ToneMapping.Reinhard,
+        'tonemap=reinhard',
+      ],
+    ])('selects the thumbnail tone mapper for %s', async (_label, originalFileName, transfer, configured, expected) => {
+      const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext', originalFileName })
+        .exif()
+        .build();
+      mocks.systemMetadata.get.mockResolvedValue({ ffmpeg: { tonemap: configured } });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+        ...getForGenerateThumbnail(asset),
+        ...probeStub.videoStreamHDR,
+        videoStream: { ...probeStub.videoStreamHDR.videoStream!, colorTransfer: transfer },
+      });
+
+      await sut.handleGenerateThumbnails({ id: asset.id });
+
+      expect(mocks.media.transcode).toHaveBeenCalledTimes(2);
+      for (const [, , options] of mocks.media.transcode.mock.calls) {
+        const filters = options.outputOptions[options.outputOptions.indexOf('-vf') + 1];
+        if (expected) {
+          expect(filters).toContain(expected);
+        } else {
+          expect(filters).not.toContain('tonemapx=');
+        }
+      }
     });
 
     it('should always generate video thumbnail in one pass', async () => {
