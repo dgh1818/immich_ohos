@@ -2,6 +2,10 @@
 
 > 2026-08-23 调研整理:HDR 照片显示切换优化(engine 代码在 `F:\flutter_engine_ohos\engine\src`)
 
+## 服务端 HDR 缩略图
+
+- [ ] 服务端为 HDR 原图生成双层 HDR 缩略图（如 SDR 底图加 HDR 增益图），评估格式、客户端兼容性和已有缩略图的重新生成方案。
+
 ## HDR 查看器切换优化(按此顺序做)
 
 现状:切换 HDR/SDR = 整个 Vulkan swapchain 销毁重建(格式 `RGBA8+sRGB ↔ A2B10G10R10+PQ/HLG`),
