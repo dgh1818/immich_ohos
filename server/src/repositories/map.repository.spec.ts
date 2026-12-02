@@ -60,6 +60,8 @@ describe('Petal Maps reverse geocoding key', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    vi.stubEnv('GEOCODE_WITH_AMAP', 'false');
+    vi.stubEnv('GEOCODE_WITH_PETALMAP', 'true');
     repository = new MapRepository(
       {} as ConfigRepository,
       {} as SystemMetadataRepository,
@@ -89,7 +91,7 @@ describe('Petal Maps reverse geocoding key', () => {
     vi.stubEnv('PETALMAP_WEB_KEY', web);
     vi.stubEnv('PETALMAP_GEOCODE_KEYS', geocode);
 
-    await repository.reverseGeocodeWithPetalmap({ latitude: 1, longitude: 2 });
+    await repository.reverseGeocode({ latitude: 1, longitude: 2 });
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.any(String),
@@ -102,11 +104,68 @@ describe('Petal Maps reverse geocoding key', () => {
     vi.stubEnv('PETALMAP_GEOCODE_KEYS', 'first-key, second-key');
     vi.spyOn(Math, 'random').mockReturnValue(0.75);
 
-    await repository.reverseGeocodeWithPetalmap({ latitude: 1, longitude: 2 });
+    await repository.reverseGeocode({ latitude: 1, longitude: 2 });
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer second-key' }) }),
     );
   });
+
+  it('uses the district for a Chinese municipality', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          sites: [{ address: { country: '中国', adminArea: '上海市', city: '上海市', tertiaryAdminArea: '黄浦区' } }],
+        }),
+    });
+    await expect(repository.reverseGeocode({ latitude: 31.23, longitude: 121.47 })).resolves.toEqual({
+      country: '中国',
+      state: '上海市',
+      city: '黄浦区',
+    });
+  });
+
+  it('falls back to the administrative area when a city is absent', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ sites: [{ address: { country: 'US', adminArea: 'CA', city: '' } }] }),
+    });
+    await expect(repository.reverseGeocode({ latitude: 1, longitude: 2 })).resolves.toEqual({
+      country: 'US',
+      state: 'CA',
+      city: 'CA',
+    });
+  });
+
+  it('returns empty location fields when the provider request fails', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503 });
+    await expect(repository.reverseGeocode({ latitude: 1, longitude: 2 })).resolves.toEqual({
+      country: null,
+      state: null,
+      city: null,
+    });
+  });
+
+  it.each([{ city: '' }, { city: null }, { city: [] }])(
+    'still prioritizes Amap and handles an empty city $city',
+    async ({ city }) => {
+      vi.stubEnv('GEOCODE_WITH_AMAP', 'true');
+      vi.stubEnv('AMAP_GEOCODE_KEYS', 'amap-key');
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            regeocode: { addressComponent: { country: '中国', province: '上海市', city, district: '黄浦区' } },
+          }),
+      });
+      await expect(repository.reverseGeocode({ latitude: 31.23, longitude: 121.47 })).resolves.toEqual({
+        country: '中国',
+        state: '上海市',
+        city: '上海市',
+      });
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('restapi.amap.com'));
+    },
+  );
 });
