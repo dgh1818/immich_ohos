@@ -103,12 +103,9 @@ class RemoteFullImageProvider extends ImageProvider<RemoteFullImageProvider> {
   @override
   ImageStreamCompleter loadImage(RemoteFullImageProvider key, ImageDecoderCallback decode) {
     final loader = ImageLoader(key);
-    final effectiveDecode = key.dynamicRangePolicy == null
-        ? decode
-        : dynamicRangeDecodeCallback(decode, key.dynamicRangePolicy!);
     if (key.isAnimated) {
       return AnimatedImageStreamCompleter(
-        stream: _animatedCodec(loader, key, effectiveDecode),
+        stream: _animatedCodec(loader, key, decode),
         scale: 1.0,
         initialImage: loader.getInitialImage(
           RemoteImageProvider.thumbnail(assetId: key.assetId, thumbhash: key.thumbhash, decodeSize: key.thumbnailSize),
@@ -123,7 +120,7 @@ class RemoteFullImageProvider extends ImageProvider<RemoteFullImageProvider> {
     }
 
     return OneFramePlaceholderImageStreamCompleter(
-      _codec(loader, key, effectiveDecode),
+      _codec(loader, key, decode),
       initialImage: loader.getInitialImage(
         RemoteImageProvider.thumbnail(
           assetId: key.assetId,

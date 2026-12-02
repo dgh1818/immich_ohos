@@ -115,12 +115,9 @@ class LocalFullImageProvider extends ImageProvider<LocalFullImageProvider> {
   @override
   ImageStreamCompleter loadImage(LocalFullImageProvider key, ImageDecoderCallback decode) {
     final loader = ImageLoader(key);
-    final effectiveDecode = key.dynamicRangePolicy == null
-        ? decode
-        : dynamicRangeDecodeCallback(decode, key.dynamicRangePolicy!);
     if (key.isAnimated) {
       return AnimatedImageStreamCompleter(
-        stream: _animatedCodec(loader, key, effectiveDecode),
+        stream: _animatedCodec(loader, key, decode),
         scale: 1.0,
         initialImage: loader.getInitialImage(
           LocalThumbProvider(id: key.id, assetType: key.assetType, checksum: key.checksum),
@@ -136,7 +133,7 @@ class LocalFullImageProvider extends ImageProvider<LocalFullImageProvider> {
     }
 
     return OneFramePlaceholderImageStreamCompleter(
-      _codec(loader, key, effectiveDecode),
+      _codec(loader, key, decode),
       initialImage: loader.getInitialImage(
         LocalThumbProvider(id: key.id, assetType: key.assetType, checksum: key.checksum),
       ),

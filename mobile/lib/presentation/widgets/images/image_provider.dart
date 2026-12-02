@@ -156,23 +156,6 @@ class ImageLoader {
   }
 }
 
-/// OHOS dynamic-range decoding: keep the source range or apply the requested
-/// conversion policy to encoded image data.
-ImageDecoderCallback dynamicRangeDecodeCallback(
-  ImageDecoderCallback decode,
-  ui.ImageDynamicRangePolicy dynamicRangePolicy,
-) {
-  return (ui.ImmutableBuffer buffer, {ui.TargetImageSizeCallback? getTargetSize}) async {
-    final descriptor = await ui.ImageDescriptor.encoded(buffer);
-    final targetSize = getTargetSize?.call(descriptor.width, descriptor.height);
-    return descriptor.instantiateCodecWithDynamicRange(
-      targetWidth: targetSize?.width,
-      targetHeight: targetSize?.height,
-      dynamicRangePolicy: dynamicRangePolicy,
-    );
-  };
-}
-
 ImageProvider getFullImageProvider(
   BaseAsset asset, {
   Size size = const Size(1080, 1920),

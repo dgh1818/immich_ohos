@@ -6,7 +6,6 @@ import 'package:immich_mobile/domain/services/log.service.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
-import 'package:immich_mobile/extensions/translate_extensions.dart';
 import 'package:immich_mobile/infrastructure/repositories/log.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
@@ -40,8 +39,8 @@ void configureFileDownloaderNotifications() {
 
   FileDownloader().configureNotificationForGroup(
     kManualLivePhotoGroup,
-    running: TaskNotification('uploading_media'.t(), 'backup_background_service_in_progress_notification'.t()),
-    complete: TaskNotification('upload_finished'.t(), 'backup_background_service_complete_notification'.t()),
+    running: TaskNotification(t.uploading_media, t.backup_background_service_in_progress_notification),
+    complete: TaskNotification(t.upload_finished, t.backup_background_service_complete_notification),
     groupNotificationId: kManualUploadGroup,
   );
 
@@ -54,8 +53,8 @@ void configureFileDownloaderNotifications() {
 
   FileDownloader().configureNotificationForGroup(
     kBackupLivePhotoGroup,
-    running: TaskNotification('uploading_media'.t(), 'backup_background_service_in_progress_notification'.t()),
-    complete: TaskNotification('upload_finished'.t(), 'backup_background_service_complete_notification'.t()),
+    running: TaskNotification(t.uploading_media, t.backup_background_service_in_progress_notification),
+    complete: TaskNotification(t.upload_finished, t.backup_background_service_complete_notification),
     groupNotificationId: kBackupGroup,
   );
 }
