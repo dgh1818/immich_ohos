@@ -22,6 +22,7 @@ interface StoredCookie {
   name: string;
   value: string;
   domain: string;
+  hostOnly?: boolean;
   path: string;
   expiresAt?: number;
   secure: boolean;
@@ -132,21 +133,28 @@ export class URLSessionManager {
       return;
     }
 
-    const cookies = URLSessionManager.loadCookies(context).slice();
-    let hasAuthCookieUpdate = false;
+    const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
+    const serverUrls = URLSessionManager.readRequestState(pref).serverUrls;
+    const cookies = URLSessionManager.readSharedCookies(pref, serverUrls);
+    const authChanges = new Map<string, StoredCookie>();
+    let receivedCookie = false;
     setCookieValues.forEach((value) => {
       const parsed = URLSessionManager.parseSetCookie(requestUrl, value);
       if (!parsed) {
         return;
       }
 
+      receivedCookie = true;
       if (URLSessionManager.AUTH_COOKIE_NAMES.has(parsed.name)) {
-        hasAuthCookieUpdate = true;
+        const key = URLSessionManager.cookieKey(parsed);
+        authChanges.delete(key);
+        authChanges.set(key, parsed);
       }
 
       const existingIndex = cookies.findIndex((cookie) =>
         cookie.name === parsed.name &&
-        cookie.domain === parsed.domain &&
+        cookie.domain.toLowerCase() === parsed.domain &&
         cookie.path === parsed.path
       );
       if (existingIndex >= 0) {
@@ -157,16 +165,15 @@ export class URLSessionManager {
       }
     });
 
-    let syncedCookies = URLSessionManager.removeExpiredCookies(cookies);
-    const requestHost = URLSessionManager.parseRequestUrl(requestUrl)?.host;
-    if (hasAuthCookieUpdate && requestHost) {
-      syncedCookies = URLSessionManager.syncAuthCookies(
-        syncedCookies,
-        URLSessionManager.loadRequestState(context).serverUrls,
-        requestHost
-      );
+    if (!receivedCookie) {
+      return;
     }
-    URLSessionManager.persistCookies(context, syncedCookies);
+
+    const requestHost = URLSessionManager.parseRequestUrl(requestUrl)?.host;
+    const updatedCookies = authChanges.size > 0 && requestHost
+      ? URLSessionManager.syncAuthCookies(cookies, serverUrls, requestHost, authChanges)
+      : cookies;
+    URLSessionManager.persistCookies(context, URLSessionManager.removeExpiredCookies(updatedCookies));
   }
 
   static hasCertificate(context: common.Context): boolean {
@@ -393,6 +400,12 @@ export class URLSessionManager {
 
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
     const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
+    URLSessionManager.cachedRequestState = URLSessionManager.readRequestState(pref);
+    URLSessionManager.requestStateLoaded = true;
+    return URLSessionManager.cachedRequestState;
+  }
+
+  private static readRequestState(pref: preferences.Preferences): StoredRequestState {
     const headersJson = pref.getSync(URLSessionManager.KEY_HEADERS, '') as string;
     const serverUrlsJson = pref.getSync(URLSessionManager.KEY_SERVER_URLS, '') as string;
 
@@ -415,12 +428,7 @@ export class URLSessionManager {
       }
     }
 
-    URLSessionManager.cachedRequestState = {
-      headers,
-      serverUrls,
-    };
-    URLSessionManager.requestStateLoaded = true;
-    return URLSessionManager.cachedRequestState;
+    return { headers, serverUrls };
   }
 
   private static loadCookies(context: common.Context): StoredCookie[] {
@@ -431,22 +439,35 @@ export class URLSessionManager {
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
     const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
     const cookiesJson = pref.getSync(URLSessionManager.KEY_COOKIES, '') as string;
-    let cookies: StoredCookie[] = [];
-
-    if (cookiesJson) {
-      try {
-        const parsed = JSON.parse(cookiesJson) as Array<StoredCookie>;
-        cookies = URLSessionManager.removeExpiredCookies(parsed);
-      } catch (_) {
-        cookies = [];
-      }
-    } else {
-      cookies = URLSessionManager.migrateLegacyCookies(context, pref);
-    }
+    const cookies = cookiesJson
+      ? URLSessionManager.parseStoredCookies(cookiesJson)
+      : URLSessionManager.migrateLegacyCookies(context, pref);
 
     URLSessionManager.cachedCookies = cookies;
     URLSessionManager.cookiesLoaded = true;
     return URLSessionManager.cachedCookies;
+  }
+
+  private static parseStoredCookies(cookiesJson: string): StoredCookie[] {
+    try {
+      const cookies = JSON.parse(cookiesJson) as StoredCookie[];
+      return URLSessionManager.removeExpiredCookies(cookies);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  private static readSharedCookies(pref: preferences.Preferences, serverUrls: string[]): StoredCookie[] {
+    if (pref.hasSync(URLSessionManager.KEY_COOKIES)) {
+      return URLSessionManager.parseStoredCookies(pref.getSync(URLSessionManager.KEY_COOKIES, '') as string);
+    }
+    if (serverUrls.length === 0) {
+      return [];
+    }
+    const legacyToken = pref.getSync(URLSessionManager.LEGACY_KEY_TOKEN, '') as string;
+    const legacyCookie = pref.getSync(URLSessionManager.LEGACY_KEY_AUTH_COOKIE, '') as string;
+    const token = legacyToken || URLSessionManager.extractLegacyToken(legacyCookie);
+    return token ? URLSessionManager.createAuthCookies(serverUrls, token) : [];
   }
 
   private static migrateLegacyCookies(
@@ -519,7 +540,7 @@ export class URLSessionManager {
     const now = Date.now();
     const matches = cookies.filter((cookie) =>
       !URLSessionManager.isExpiredCookie(cookie, now) &&
-      URLSessionManager.domainMatches(parsed.host, cookie.domain) &&
+      URLSessionManager.domainMatches(parsed.host, cookie.domain, cookie.hostOnly) &&
       URLSessionManager.pathMatches(parsed.path, cookie.path) &&
       (!cookie.secure || parsed.secure)
     );
@@ -535,7 +556,7 @@ export class URLSessionManager {
     incoming.forEach((cookie) => {
       const index = merged.findIndex((existing) =>
         existing.name === cookie.name &&
-        existing.domain === cookie.domain &&
+        existing.domain.toLowerCase() === cookie.domain.toLowerCase() &&
         existing.path === cookie.path
       );
       if (index >= 0) {
@@ -549,7 +570,8 @@ export class URLSessionManager {
   private static syncAuthCookies(
     cookies: StoredCookie[],
     serverUrls: string[],
-    sourceHost: string
+    sourceHost: string,
+    changes: Map<string, StoredCookie>
   ): StoredCookie[] {
     const parsedServerUrls: ParsedServerUrl[] = [];
     serverUrls.forEach((serverUrl) => {
@@ -558,57 +580,58 @@ export class URLSessionManager {
         parsedServerUrls.push(parsed);
       }
     });
-    if (parsedServerUrls.length === 0) {
-      return cookies;
-    }
-
     const normalizedSourceHost = sourceHost.toLowerCase();
-    const serverHosts = new Set<string>(parsedServerUrls.map((serverUrl) => serverUrl.host.toLowerCase()));
-    if (!serverHosts.has(normalizedSourceHost)) {
+    if (!parsedServerUrls.some((serverUrl) => serverUrl.host.toLowerCase() === normalizedSourceHost)) {
       return cookies;
     }
 
     const now = Date.now();
-    const sourceCookies = new Map<string, StoredCookie>();
-    cookies.forEach((cookie) => {
-      if (
-        URLSessionManager.AUTH_COOKIE_NAMES.has(cookie.name) &&
-        URLSessionManager.domainMatches(sourceHost, cookie.domain) &&
-        !URLSessionManager.isExpiredCookie(cookie, now)
-      ) {
-        const previous = sourceCookies.get(cookie.name);
-        const isExactHostCookie = cookie.domain.toLowerCase() === sourceHost.toLowerCase();
-        const previousIsExactHostCookie = previous?.domain.toLowerCase() === sourceHost.toLowerCase();
-        if (!previous || isExactHostCookie || !previousIsExactHostCookie) {
-          sourceCookies.set(cookie.name, cookie);
-        }
+    const changedNames = new Set<string>();
+    const liveChanges = new Map<string, StoredCookie>();
+    const peerCookies = new Map<string, StoredCookie>();
+    changes.forEach((change, key) => {
+      changedNames.add(change.name);
+      if (change.value.length > 0 && !URLSessionManager.isExpiredCookie(change, now)) {
+        liveChanges.set(key, change);
+        peerCookies.set(change.name, change);
       }
     });
 
-    const filteredCookies = cookies.filter((cookie) =>
-      !(URLSessionManager.AUTH_COOKIE_NAMES.has(cookie.name) &&
-        parsedServerUrls.some((serverUrl) => URLSessionManager.domainMatches(serverUrl.host, cookie.domain)))
-    );
-
-    if (sourceCookies.size === 0) {
-      return filteredCookies;
-    }
+    const filteredCookies = cookies.filter((cookie) => {
+      const explicit = liveChanges.get(URLSessionManager.cookieKey(cookie));
+      return !changedNames.has(cookie.name) ||
+        explicit?.value === cookie.value ||
+        peerCookies.get(cookie.name)?.value === cookie.value ||
+        !parsedServerUrls.some((serverUrl) => URLSessionManager.domainMatches(serverUrl.host, cookie.domain, cookie.hostOnly));
+    });
 
     parsedServerUrls.forEach((serverUrl) => {
-      sourceCookies.forEach((cookie) => {
+      if (serverUrl.host.toLowerCase() === normalizedSourceHost) {
+        return;
+      }
+      peerCookies.forEach((change) => {
+        if (filteredCookies.some((target) => target.name === change.name && target.value === change.value &&
+            target.domain.toLowerCase() === serverUrl.host.toLowerCase())) {
+          return;
+        }
         filteredCookies.push({
-          name: cookie.name,
-          value: cookie.value,
+          name: change.name,
+          value: change.value,
           domain: serverUrl.host,
+          hostOnly: false,
           path: '/',
-          expiresAt: cookie.expiresAt,
+          expiresAt: change.expiresAt,
           secure: serverUrl.secure,
-          httpOnly: cookie.httpOnly,
+          httpOnly: change.httpOnly,
         });
       });
     });
 
     return filteredCookies;
+  }
+
+  private static cookieKey(cookie: StoredCookie): string {
+    return JSON.stringify([cookie.name, cookie.domain.toLowerCase(), cookie.path]);
   }
 
   private static removeAuthCookiesForServerUrls(cookies: StoredCookie[], serverUrls: string[]): StoredCookie[] {
@@ -625,7 +648,7 @@ export class URLSessionManager {
 
     return cookies.filter((cookie) =>
       !URLSessionManager.AUTH_COOKIE_NAMES.has(cookie.name) ||
-      !serverHosts.some((host) => URLSessionManager.domainMatches(host, cookie.domain))
+      !serverHosts.some((host) => URLSessionManager.domainMatches(host, cookie.domain, cookie.hostOnly))
     );
   }
 
@@ -643,6 +666,7 @@ export class URLSessionManager {
         name: URLSessionManager.ACCESS_TOKEN_COOKIE,
         value: token,
         domain: parsed.host,
+        hostOnly: false,
         path: '/',
         expiresAt: expiry,
         secure: parsed.secure,
@@ -652,6 +676,7 @@ export class URLSessionManager {
         name: URLSessionManager.IS_AUTHENTICATED_COOKIE,
         value: 'true',
         domain: parsed.host,
+        hostOnly: false,
         path: '/',
         expiresAt: expiry,
         secure: parsed.secure,
@@ -661,6 +686,7 @@ export class URLSessionManager {
         name: URLSessionManager.AUTH_TYPE_COOKIE,
         value: 'password',
         domain: parsed.host,
+        hostOnly: false,
         path: '/',
         expiresAt: expiry,
         secure: parsed.secure,
@@ -727,15 +753,19 @@ export class URLSessionManager {
       return undefined;
     }
 
+    const lastSlash = request.path.startsWith('/') ? request.path.lastIndexOf('/') : 0;
+    const defaultPath = lastSlash > 0 ? request.path.substring(0, lastSlash) : '/';
     const cookie: StoredCookie = {
       name: nameValue.substring(0, separatorIndex).trim(),
       value: nameValue.substring(separatorIndex + 1).trim(),
-      domain: request.host,
-      path: '/',
+      domain: request.host.toLowerCase(),
+      hostOnly: true,
+      path: defaultPath,
       secure: false,
       httpOnly: false,
     };
 
+    let maxAgeExpiry: number | undefined;
     for (let index = 1; index < parts.length; index++) {
       const rawPart = parts[index].trim();
       if (rawPart.length === 0) {
@@ -760,16 +790,21 @@ export class URLSessionManager {
       const attributeName = rawPart.substring(0, attributeSeparator).trim().toLowerCase();
       const attributeValue = rawPart.substring(attributeSeparator + 1).trim();
       switch (attributeName) {
-        case 'domain':
-          cookie.domain = attributeValue.startsWith('.') ? attributeValue.substring(1) : attributeValue;
+        case 'domain': {
+          const domain = attributeValue.replace(/^\./, '').toLowerCase();
+          if (domain) {
+            cookie.domain = domain;
+            cookie.hostOnly = false;
+          }
           break;
+        }
         case 'path':
-          cookie.path = attributeValue.length > 0 ? attributeValue : '/';
+          cookie.path = attributeValue.startsWith('/') ? attributeValue : defaultPath;
           break;
         case 'max-age': {
           const maxAge = Number(attributeValue);
           if (!Number.isNaN(maxAge)) {
-            cookie.expiresAt = Date.now() + maxAge * 1000;
+            maxAgeExpiry = Date.now() + maxAge * 1000;
           }
           break;
         }
@@ -783,7 +818,8 @@ export class URLSessionManager {
       }
     }
 
-    return cookie;
+    cookie.expiresAt = maxAgeExpiry ?? cookie.expiresAt;
+    return URLSessionManager.domainMatches(request.host, cookie.domain, cookie.hostOnly) ? cookie : undefined;
   }
 
   private static extractLegacyToken(cookieHeader: string): string | undefined {
@@ -802,10 +838,11 @@ export class URLSessionManager {
   ): ParsedRequestUrl | undefined {
     try {
       const parsed = new uri.URI(rawUrl);
+      const scheme = parsed.scheme.toLowerCase();
       return {
         host: parsed.host,
         path: parsed.path.length > 0 ? parsed.path : '/',
-        secure: parsed.scheme.toLowerCase() === 'https',
+        secure: scheme === 'https' || scheme === 'wss',
       };
     } catch (_) {
       return undefined;
@@ -833,10 +870,17 @@ export class URLSessionManager {
     return cookie.expiresAt !== undefined && cookie.expiresAt <= now;
   }
 
-  private static domainMatches(host: string, domain: string): boolean {
+  private static domainMatches(host: string, domain: string, hostOnly?: boolean): boolean {
     const normalizedHost = host.toLowerCase();
     const normalizedDomain = domain.toLowerCase();
-    return normalizedHost === normalizedDomain || normalizedHost.endsWith(`.${normalizedDomain}`);
+    if (normalizedHost === normalizedDomain) {
+      return true;
+    }
+    if (hostOnly === true || (hostOnly === false &&
+      (normalizedHost.includes(':') || /^\d+(\.\d+){3}$/.test(normalizedHost)))) {
+      return false;
+    }
+    return normalizedHost.endsWith(`.${normalizedDomain}`);
   }
 
   private static pathMatches(requestPath: string, cookiePath: string): boolean {
