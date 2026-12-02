@@ -20,7 +20,7 @@ Future<void> showOhosLivePhotoHint(BuildContext context) async {
     builder: (context) => AlertDialog(
       icon: Icon(Icons.motion_photos_on_outlined, color: Theme.of(context).colorScheme.primary, size: 40),
       title: Text(t.ohos_pair_title),
-      content: Text('${t.ohos_pair_description}\n\n${t.ohos_pair_subtitle}：${t.settings}'),
+      content: Text('${t.ohos_pair_description}\n\n${t.settings} → ${t.ohos_pair_title}'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, true), child: Text(t.do_not_show_again)),
         FilledButton(onPressed: () => Navigator.pop(context, false), child: Text(t.close)),
