@@ -23,7 +23,7 @@
 - 最终目标是 `ohos_http` 不再打包 libcurl、后台下载器使用系统传输能力、HDR 安装包不包含 x86 模拟器原生库；过渡期仍须打包旧系统所需的 libcurl，但已识别为 7.0 及以上的设备不得走该旧路径。不得重新引入大于 2 GiB 时改走 `request.uploadFile` 的分流。
 - 迁移时必须保留并重新验证自签名 CA、跳过服务端证书校验、P12 客户端证书及密码透传;Worker 必须使用 `ApplicationContext` 对应的应用级 `filesDir`,与 `ssl_client_cert` 及 cache 目录的创建位置一致,不得退回曾经错误的 UIContext/cache 路径解析。
 - 过渡期 release HAP 仍需打包旧系统使用的 libcurl；实际解包确认不含 x86 原生库和 `integration_test.har`，并在真机确认 7.0 及以上的传输没有进入 libcurl。只有移除旧系统兼容分支后，才要求解包确认不含 `libcurl.so*`。切换验证还须覆盖登录/同步、后台备份、超大视频上传和自签名服务器；验证未全部完成时不得把 NetworkKit 切换标记为完成。
-- Flutter OHOS 3.47.9 构建工具当前会把 `integration_test` 开发插件也编入 release。保留上游测试源码和开发依赖，发布构建时在隔离工作区临时排除该依赖及残留插件引用，构建后还原；检查 HAP 的 `ets/modules.abc` 和 `pkgContextInfo.json` 确实没有 `integration_test`，不能只检查是否有 HAR 文件。
+- FVM `custom_3.47.9` 的 Flutter OHOS 构建工具已在本地提交 `eecbb1662a7` 修复 release 混入 `integration_test`：保留开发依赖，release 时过滤插件注册、工程依赖与 HAR 模块。切换或更新 SDK 后须确认修复仍在；若使用尚未修复的 SDK，发布构建仍需在隔离工作区临时排除该依赖及残留引用，构建后还原。无论使用哪个 SDK，都要检查 HAP 的 `ets/modules.abc` 和 `pkgContextInfo.json` 确实没有 `integration_test`，不能只检查是否有 HAR 文件。
 
 ## Flutter OHOS 引擎构建
 
