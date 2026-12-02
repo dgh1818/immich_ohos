@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/theme_extensions.dart';
+import 'package:immich_mobile/presentation/widgets/images/local_album_thumbnail.widget.dart';
 import 'package:immich_mobile/providers/backup/backup_album.provider.dart';
 import 'package:immich_mobile/providers/haptic_feedback.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -14,13 +16,15 @@ import 'package:immich_mobile/widgets/common/immich_toast.dart';
 
 class AlbumInfoListTile extends HookConsumerWidget {
   final LocalAlbum album;
+  final bool isGrid;
 
-  const AlbumInfoListTile({super.key, required this.album});
+  const AlbumInfoListTile({super.key, required this.album, this.isGrid = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final bool isSelected = album.backupSelection == BackupSelection.selected;
     final bool isExcluded = album.backupSelection == BackupSelection.excluded;
+    final bool showThumbnail = defaultTargetPlatform == TargetPlatform.ohos;
 
     Color? buildTileColor() {
       if (isSelected) {
@@ -51,6 +55,40 @@ class AlbumInfoListTile extends HookConsumerWidget {
       );
     }
 
+    void selectAlbum() {
+      ref.read(hapticFeedbackProvider.notifier).selectionClick();
+      if (isSelected) {
+        unawaited(ref.read(backupAlbumProvider.notifier).deselectAlbum(album));
+      } else {
+        unawaited(ref.read(backupAlbumProvider.notifier).selectAlbum(album));
+      }
+    }
+
+    final tile = ListTile(
+      tileColor: buildTileColor(),
+      contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+      onTap: selectAlbum,
+      leading: showThumbnail && !isGrid
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                buildIcon(),
+                const SizedBox(width: 8),
+                SizedBox(width: 56, height: 56, child: LocalAlbumThumbnail(albumId: album.id)),
+              ],
+            )
+          : buildIcon(),
+      title: Text(album.name, style: context.textTheme.titleSmall),
+      subtitle: buildSubtitle(),
+      trailing: IconButton(
+        onPressed: () {
+          unawaited(context.pushRoute(LocalTimelineRoute(album: album)));
+        },
+        icon: Icon(Icons.image_outlined, color: context.primaryColor, size: 24),
+        splashRadius: 25,
+      ),
+    );
+
     return GestureDetector(
       onDoubleTap: () {
         ref.read(hapticFeedbackProvider.notifier).selectionClick();
@@ -71,28 +109,25 @@ class AlbumInfoListTile extends HookConsumerWidget {
           unawaited(ref.read(backupAlbumProvider.notifier).excludeAlbum(album));
         }
       },
-      child: ListTile(
-        tileColor: buildTileColor(),
-        contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-        onTap: () {
-          ref.read(hapticFeedbackProvider.notifier).selectionClick();
-          if (isSelected) {
-            unawaited(ref.read(backupAlbumProvider.notifier).deselectAlbum(album));
-          } else {
-            unawaited(ref.read(backupAlbumProvider.notifier).selectAlbum(album));
-          }
-        },
-        leading: buildIcon(),
-        title: Text(album.name, style: context.textTheme.titleSmall),
-        subtitle: buildSubtitle(),
-        trailing: IconButton(
-          onPressed: () {
-            unawaited(context.pushRoute(LocalTimelineRoute(album: album)));
-          },
-          icon: Icon(Icons.image_outlined, color: context.primaryColor, size: 24),
-          splashRadius: 25,
-        ),
-      ),
+      child: showThumbnail && isGrid
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: selectAlbum,
+                    child: LocalAlbumThumbnail(albumId: album.id),
+                  ),
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Material(color: context.colorScheme.surface.withAlpha(230), child: tile),
+                  ),
+                ],
+              ),
+            )
+          : tile,
     );
   }
 }

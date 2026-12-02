@@ -357,7 +357,7 @@ class _AlbumSelectionGrid extends StatelessWidget {
         ),
         itemCount: filteredAlbums.length,
         itemBuilder: (context, index) {
-          return AlbumInfoListTile(album: filteredAlbums[index]);
+          return AlbumInfoListTile(album: filteredAlbums[index], isGrid: true);
         },
       ),
     );
