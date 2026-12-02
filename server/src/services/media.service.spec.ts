@@ -661,7 +661,7 @@ describe(MediaService.name, () => {
         if (expected) {
           expect(filters).toContain(expected);
         } else {
-          expect(filters).not.toContain('tonemapx=');
+          expect(filters).not.toContain('tonemap=');
         }
       }
     });
