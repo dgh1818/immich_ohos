@@ -46,6 +46,7 @@ enum FeatureHighlight {
 /// The release this batch of highlights was authored for. Content-defined:
 /// bump it only when publishing a new batch, never from the running app version.
 const featureMessageRelease = SemVer(major: 3, minor: 4, patch: 2);
+const ohosMediaToolsUrl = 'https://github.com/dgh1818/immich-media-tools';
 
 /// Highlights relevant to the current platform.
 List<FeatureHighlight> get visibleFeatureMessageHighlights => FeatureHighlight.values

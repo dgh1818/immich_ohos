@@ -101,6 +101,7 @@ enum StoreKey<T> {
   videoHdr<bool>._(1015),
   ohosLocalAssetOrientationBackfill<bool>._(1016),
   aiHdr<bool>._(1017),
+  ohosFeatureMessageSeenBuild<String>._(1018),
 
   // Legacy keys that have been migrated to the new metadata store
   legacyBackupRequireCharging<bool>._(7),

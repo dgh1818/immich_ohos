@@ -1617,7 +1617,7 @@
   "official_immich_resources": "Immich官方资源",
   "offline": "离线",
   "offset": "偏移量",
-  "ohos_updates_fork_body": "1. 修复本地原生 HDR 照片的色彩空间和动态范围显示；开启 AI HDR 后，本地 SDR 照片的大图和预览也可增强。\n2. 改善前后台备份衔接、通知进度和相册增量扫描。\n3. 修复 P12 客户端证书与实时连接问题，以及堆叠照片的操作栏遮挡。\n4. 适配 HarmonyOS API 26，最低支持 API 23。",
+  "ohos_updates_fork_body": "1. 独立的 Immich Media Tools 可辅助官方服务器配对外部图库中的华为动态照片，也可使用 Petal Maps 更新地点。\n2. 定制服务端 v3.4.2-ohos-v0.0.9 起修复已知的旧版数据库迁移及索引兼容问题；升级或切换服务器前请先备份数据库。\n3. 外部图库默认使用与官方一致的路径哈希；需要按内容去重时，可在定制服务端开启内容哈希。",
   "ohos_updates_fork_title": "本次 OHOS 更新",
   "ohos_updates_upstream_body": "已对齐 Immich v3.4.2，包含 v3.4 系列的移动端标签、工作流改进和安全修复。部分功能需要对应版本的服务器。",
   "ohos_updates_upstream_title": "上游 v3.4.2 更新",

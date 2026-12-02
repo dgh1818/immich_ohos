@@ -31,7 +31,7 @@ class _MainTimelinePageState extends ConsumerState<MainTimelinePage> {
         return;
       }
       final service = ref.read(featureMessageServiceProvider);
-      if (!service.shouldShow()) {
+      if (!await service.shouldShow() || !mounted) {
         return;
       }
 

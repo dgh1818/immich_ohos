@@ -4,6 +4,7 @@ import 'package:immich_mobile/domain/models/feature_message.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/feature_message/feature_message_placeholder.widget.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 @RoutePage()
 class WhatsNewPage extends StatelessWidget {
@@ -65,6 +66,11 @@ class _HighlightCard extends StatelessWidget {
             highlight.body(context.t),
             style: context.textTheme.bodyMedium?.copyWith(color: context.colorScheme.onSurfaceVariant),
           ),
+          if (highlight == FeatureHighlight.ohosUpdatesFork)
+            TextButton(
+              onPressed: () => launchUrl(Uri.parse(ohosMediaToolsUrl), mode: LaunchMode.externalApplication),
+              child: const Text('Immich Media Tools ↗'),
+            ),
         ],
       ),
     );

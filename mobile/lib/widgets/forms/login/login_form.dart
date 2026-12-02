@@ -270,7 +270,9 @@ class LoginForm extends HookConsumerWidget {
       }
 
       ref.read(websocketProvider.notifier).connect();
-      unawaited(ref.read(featureMessageServiceProvider).markSeen());
+      if (!Platform.isOhos) {
+        unawaited(ref.read(featureMessageServiceProvider).markSeen());
+      }
       unawaited(context.router.replaceAll([const TabShellRoute()]));
     }
 

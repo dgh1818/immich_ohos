@@ -1612,7 +1612,7 @@
   "official_immich_resources": "官方 Immich 資源",
   "offline": "離線",
   "offset": "移動",
-  "ohos_updates_fork_body": "1. 修正本機原生 HDR 相片的色彩空間和動態範圍顯示；開啟 AI HDR 後，本機 SDR 相片的大圖和預覽也可增強。\n2. 改善前景與背景備份銜接、通知進度和相簿增量掃描。\n3. 修正 P12 用戶端憑證與即時連線問題，以及堆疊相片的操作列遮擋。\n4. 適配 HarmonyOS API 26，最低支援 API 23。",
+  "ohos_updates_fork_body": "1. 獨立的 Immich Media Tools 可協助官方伺服器配對外部圖庫中的華為動態相片，也可使用 Petal Maps 更新地點。\n2. 自訂伺服器 v3.4.2-ohos-v0.0.9 起修正已知的舊版資料庫遷移及索引相容問題；升級或切換伺服器前請先備份資料庫。\n3. 外部圖庫預設使用與官方一致的路徑雜湊；需要依內容去重時，可在自訂伺服器啟用內容雜湊。",
   "ohos_updates_fork_title": "本次 OHOS 更新",
   "ohos_updates_upstream_body": "已對齊 Immich v3.4.2，包含 v3.4 系列的行動裝置標籤、工作流程改進和安全修正。部分功能需要對應版本的伺服器。",
   "ohos_updates_upstream_title": "上游 v3.4.2 更新",
