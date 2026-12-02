@@ -142,7 +142,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
     _logger.info('Requesting OHOS DATA_TRANSFER long-running task');
     try {
       final notificationId = await _nativeSyncApi.startBackgroundTransfer();
-      if (notificationId > 0) {
+      if (notificationId >= 0) {
         _logger.info('OHOS DATA_TRANSFER long-running task started: notificationId=$notificationId');
       } else {
         _logger.warning(

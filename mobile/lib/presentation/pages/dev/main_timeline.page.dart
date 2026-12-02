@@ -11,6 +11,7 @@ import 'package:immich_mobile/providers/feature_message.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/memory.provider.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/widgets/common/immich_sliver_app_bar.dart';
+import 'package:immich_mobile/widgets/settings/ohos_live_photo_hint.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -31,16 +32,16 @@ class _MainTimelinePageState extends ConsumerState<MainTimelinePage> {
         return;
       }
       final service = ref.read(featureMessageServiceProvider);
-      if (!await service.shouldShow() || !mounted) {
-        return;
+      if (await service.shouldShow() && mounted) {
+        await service.markSeen();
+        if (!mounted) {
+          return;
+        }
+        await showFeatureMessageDialog(context);
       }
-
-      await service.markSeen();
-      if (!mounted) {
-        return;
+      if (mounted) {
+        await showOhosLivePhotoHint(context);
       }
-
-      await showFeatureMessageDialog(context);
     });
   }
 

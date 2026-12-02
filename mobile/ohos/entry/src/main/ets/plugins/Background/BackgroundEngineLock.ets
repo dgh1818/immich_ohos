@@ -31,15 +31,17 @@ class BackgroundWorkerPreferences {
 
 export class BackupUploadLock extends BackgroundWorkerLockApi {
   private readonly ctx: Context;
+  private readonly lockName: string;
   private file?: fs.File;
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, lockName: string = 'immich-backup-upload.lock') {
     super();
     this.ctx = ctx;
+    this.lockName = lockName;
   }
 
-  static tryLock(ctx: Context): fs.File | undefined {
-    const path = ctx.getApplicationContext().filesDir + '/immich-backup-upload.lock';
+  static tryLock(ctx: Context, lockName: string = 'immich-backup-upload.lock'): fs.File | undefined {
+    const path = ctx.getApplicationContext().filesDir + '/' + lockName;
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
     try {
       file.tryLock(true);
@@ -55,7 +57,7 @@ export class BackupUploadLock extends BackgroundWorkerLockApi {
   }
 
   override lock(): void {
-    const file = BackupUploadLock.tryLock(this.ctx);
+    const file = BackupUploadLock.tryLock(this.ctx, this.lockName);
     if (!file) {
       throw new FlutterError('backup-busy', 'BackupUploadLock', 'Another backup holds the lock');
     }
@@ -75,11 +77,13 @@ class BackgroundEngineLock extends BackgroundWorkerLockApi implements FlutterPlu
   private static engineCount = 0;
   private pluginHelper: ImmichPlugin = new ImmichPlugin();
   private readonly backupUploadLock: BackupUploadLock;
+  private readonly livePhotoPairingLock: BackupUploadLock;
 
   constructor(ctx: Context) {
     super();
     this.ctx = ctx;
     this.backupUploadLock = new BackupUploadLock(ctx);
+    this.livePhotoPairingLock = new BackupUploadLock(ctx, 'immich-livephoto-pairing.lock');
   }
 
   private checkAndEnforceBackgroundLock() {
@@ -112,18 +116,21 @@ class BackgroundEngineLock extends BackgroundWorkerLockApi implements FlutterPlu
 
   onAttachedToEngine(binding: FlutterPluginBinding): void {
     BackgroundWorkerLockApi.setup(binding.getBinaryMessenger(), this.backupUploadLock, 'backupUpload');
+    BackgroundWorkerLockApi.setup(binding.getBinaryMessenger(), this.livePhotoPairingLock, 'livePhotoPairing');
     this.pluginHelper.onAttachedToEngine(binding);
     BackgroundEngineLock.onEngineAttached(binding.getApplicationContext());
   }
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
     this.backupUploadLock.unlock();
+    this.livePhotoPairingLock.unlock();
     this.pluginHelper.onDetachedFromEngine(binding);
     BackgroundEngineLock.onEngineDetached();
   }
 
   public detachFromEngine(): void {
     this.backupUploadLock.unlock();
+    this.livePhotoPairingLock.unlock();
     this.pluginHelper.detachFromEngine();
   }
 

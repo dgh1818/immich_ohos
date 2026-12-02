@@ -1113,8 +1113,8 @@ export class MessagesImplBase extends NativeSyncApiOhos {
             ).then((res: backgroundTaskManager.ContinuousTaskNotification) => {
               BackgroundWorkerLog.info(`startBackgroundRunning resolved, notificationId=${res.notificationId}`);
               this.liveNotificationId = res.notificationId;
-              if (this.liveNotificationId <= 0) {
-                BackgroundWorkerLog.error('startBackgroundRunning returned a non-positive notificationId');
+              if (this.liveNotificationId < 0) {
+                BackgroundWorkerLog.error(`startBackgroundRunning returned invalid notificationId=${this.liveNotificationId}`);
                 this.liveNotificationId = -1;
                 result.error(new FlutterError('BACKGROUND_TRANSFER_INVALID_NOTIFICATION', 'BackgroundTaskError', 'Long-running task returned an invalid notification ID'));
                 return;
@@ -1234,13 +1234,25 @@ export class MessagesImplBase extends NativeSyncApiOhos {
 
     // Hashing can finish while the foreground engine is still uploading directly.
     let lock: fs.File | undefined;
+    let pairingLock: fs.File | undefined;
     try {
+      pairingLock = BackupUploadLock.tryLock(this.ctx, 'immich-livephoto-pairing.lock');
+      if (!pairingLock) {
+        result.success();
+        return;
+      }
       lock = BackupUploadLock.tryLock(this.ctx);
     } catch (error) {
+      if (pairingLock) {
+        fs.closeSync(pairingLock);
+      }
       result.error(new FlutterError('BACKGROUND_TRANSFER_STOP_FAILED', 'BackgroundTaskError', String(error)));
       return;
     }
     if (!lock) {
+      if (pairingLock) {
+        fs.closeSync(pairingLock);
+      }
       result.success();
       return;
     }
@@ -1266,6 +1278,9 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       return;
     } finally {
       fs.closeSync(lock);
+      if (pairingLock) {
+        fs.closeSync(pairingLock);
+      }
       this.liveNotificationId = -1;
       this.lastLiveNotificationUpdatedAt = 0;
       this.continuousTaskId = 0;
