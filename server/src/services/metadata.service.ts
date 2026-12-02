@@ -3,7 +3,7 @@ import { ContainerDirectoryItem, ExifDateTime, Tags } from 'exiftool-vendored';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy, pick } from 'lodash-es';
 import { DateTime, Duration } from 'luxon';
-import { Stats, promises as fs } from 'node:fs';
+import { Stats } from 'node:fs';
 import { constants } from 'node:fs/promises';
 import { join, parse } from 'node:path';
 import { StorageCore } from 'src/cores/storage.core.js';
@@ -29,20 +29,20 @@ import { ImmichTags } from 'src/repositories/metadata.repository.js';
 import { AssetExifTable } from 'src/schema/tables/asset-exif.table.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { BaseService } from 'src/services/base.service.js';
-import type { JobOf } from 'src/types.js';
+import { OhosLivePhotoRescanFailure, OhosLivePhotoRescanState, type JobOf } from 'src/types.js';
 import { getAssetFiles } from 'src/utils/asset.util.js';
 import { isAssetChecksumConstraint } from 'src/utils/database.js';
 import { mergeTimeZone } from 'src/utils/date.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, isFaceImportEnabled } from 'src/utils/misc.js';
+import { OhosLivePhotoCheckResult, checkOhosLivePhoto, processOhosLivePhoto } from 'src/utils/ohos-live-photo.js';
 import { upsertTags } from 'src/utils/tag.js';
 import { Tasks } from 'src/utils/tasks.js';
-import { OhosLivePhotoRescanFailure, OhosLivePhotoRescanState } from 'src/types.js';
+import { applyVideoFormatTags } from 'src/utils/video-format-tags.js';
 
 const POSTGRES_INT_MAX = 2_147_483_647;
 const POSTGRES_INT_MIN = -2_147_483_648;
 const OHOS_LIVE_PHOTO_RESCAN_SAVE_INTERVAL = 25;
-const OHOS_LIVE_PHOTO_VIDEO_ID_REGEX = /20\d{15}/;
 
 /** look for a date from these tags (in order) */
 const EXIF_DATE_TAGS: Array<keyof ImmichTags> = [
@@ -139,14 +139,6 @@ type Dates = {
 };
 
 type OhosLivePhotoLinkResult = 'matched' | 'alreadyMatched' | 'missing';
-type OhosLivePhotoCheckResult = {
-  hasOhosLivePhoto: number;
-  ohosFileSize: number;
-  ohosVideoOffset: number;
-  ohosExtraDataSize?: number;
-  ohosLivePhotoId?: string;
-  source?: 'embedded' | 'metadata' | 'xtStyle' | 'videoCoverTime';
-};
 
 type OhosLivePhotoRescanAsset = {
   id: string;
@@ -275,7 +267,7 @@ export class MetadataService extends BaseService {
       const otherType = asset.type === AssetType.Image ? AssetType.Video : AssetType.Image;
       const candidate = await findMatch(names, otherType);
       if (candidate) {
-        const candidateCheck = await this.checkOhosLivePhoto(candidate.originalPath, otherType);
+        const candidateCheck = await checkOhosLivePhoto(candidate.originalPath, otherType);
         if (candidateCheck.hasOhosLivePhoto === 2 && candidateCheck.ohosLivePhotoId === ohosLivePhotoId) {
           match = candidate;
         }
@@ -427,10 +419,7 @@ export class MetadataService extends BaseService {
     };
 
     try {
-      const { hasOhosLivePhoto, ohosLivePhotoId, source } = await this.checkOhosLivePhoto(
-        asset.originalPath,
-        asset.type,
-      );
+      const { hasOhosLivePhoto, ohosLivePhotoId, source } = await checkOhosLivePhoto(asset.originalPath, asset.type);
       if (hasOhosLivePhoto !== 2) {
         state.skipped++;
         this.removeOhosLivePhotoRescanFailure(state, asset.id);
@@ -704,16 +693,10 @@ export class MetadataService extends BaseService {
       },
     );
 
-    const { hasOhosLivePhoto, ohosLivePhotoId, ohosFileSize, ohosVideoOffset, ohosExtraDataSize } =
-      await this.checkOhosLivePhoto(asset.originalPath, asset.type);
+    const ohosCheck = await checkOhosLivePhoto(asset.originalPath, asset.type);
 
-    if (this.isMotionPhoto(asset, exifTags) || hasOhosLivePhoto === 1) {
-      tasks.push(() => this.applyMotionPhotos(asset, exifTags, dates, stats, {
-        hasOhosLivePhoto,
-        ohosFileSize,
-        ohosVideoOffset,
-        ohosExtraDataSize,
-      }));
+    if (this.isMotionPhoto(asset, exifTags) || ohosCheck.hasOhosLivePhoto === 1) {
+      tasks.push(() => this.applyMotionPhotos(asset, exifTags, dates, stats, ohosCheck));
     }
 
     if (isFaceImportEnabled(metadata) && this.hasTaggedFaces(exifTags)) {
@@ -726,9 +709,9 @@ export class MetadataService extends BaseService {
       await this.linkLivePhotos(asset, exifData);
     }
 
-    if (hasOhosLivePhoto === 2) {
+    if (ohosCheck.hasOhosLivePhoto === 2) {
       this.logger.log(`Is Ohos Next livephoto (${asset.id})`);
-      await this.linkOhosLivePhotos(asset, ohosLivePhotoId);
+      await this.linkOhosLivePhotos(asset, ohosCheck.ohosLivePhotoId);
     }
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, metadataExtractedAt: new Date() });
@@ -901,7 +884,7 @@ export class MetadataService extends BaseService {
     const [mediaTags, sidecarTags, videoResult] = await Promise.all([
       // For videos, skip exiftool entirely — ffprobe provides all needed metadata
       // in seconds, avoiding the 120s+ timeout with exiftool -ee on large files.
-        this.metadataRepository.readTags(asset.originalPath),
+      this.metadataRepository.readTags(asset.originalPath),
       sidecarFile ? this.metadataRepository.readTags(sidecarFile.path) : null,
       shouldProbe ? this.getVideoTags(asset.originalPath) : null,
     ]);
@@ -997,7 +980,13 @@ export class MetadataService extends BaseService {
     return asset.type === AssetType.Image && !!(tags.MotionPhoto || tags.MicroVideo);
   }
 
-  private async applyMotionPhotos(asset: Asset, tags: ImmichTags, dates: Dates, stats: Stats, ohosCheck: OhosLivePhotoCheckResult) {
+  private async applyMotionPhotos(
+    asset: Asset,
+    tags: ImmichTags,
+    dates: Dates,
+    stats: Stats,
+    ohosCheck: OhosLivePhotoCheckResult,
+  ) {
     const isMotionPhoto = tags.MotionPhoto;
     const isMicroVideo = tags.MicroVideo;
     const videoOffset = tags.MicroVideoOffset;
@@ -1051,7 +1040,7 @@ export class MetadataService extends BaseService {
       }
       //     Ohos LivePhoto video extraction; JPEG-encoded
       else if (hasOhosLivePhoto === 1) {
-        video = await this.processOhosLivePhoto(asset.originalPath, ohosFileSize, ohosVideoOffset, ohosExtraDataSize);
+        video = await processOhosLivePhoto(asset.originalPath, ohosFileSize, ohosVideoOffset, ohosExtraDataSize);
       }
       // Default video extraction
       else {
@@ -1503,75 +1492,7 @@ export class MetadataService extends BaseService {
       tags.Duration = format.duration;
     }
 
-    // Parse container-format tags from ffprobe into ImmichTags.
-    // Covers QuickTime (DJI, iPhone, etc.) and Android metadata.
-    if (formatTags) {
-      // --- Date ---
-      // QuickTime creationdate or generic MP4 creation_time, both in UTC ISO 8601.
-      const creationDate = formatTags['com.apple.quicktime.creationdate'] ?? formatTags['creation_time'];
-      if (creationDate && typeof creationDate === 'string') {
-        const exifDate = ExifDateTime.fromEXIF(creationDate);
-        if (exifDate) {
-          (tags as Record<string, unknown>)['DateTimeOriginal'] = creationDate;
-        }
-      }
-
-      // --- GPS: ISO 6709 "+lat+lon+alt/" ---
-      const location = formatTags['com.apple.quicktime.location.ISO6709'];
-      if (location && typeof location === 'string') {
-        const m = location.match(/^([+-]\d{2,3}\.?\d*)([+-]\d{2,3}\.?\d*)/);
-        if (m) {
-          tags.GPSLatitude = Number.parseFloat(m[1]);
-          tags.GPSLongitude = Number.parseFloat(m[2]);
-        }
-      }
-
-      // --- Camera make / model ---
-      // QuickTime
-      const make = formatTags['com.apple.quicktime.make'];
-      if (make && typeof make === 'string') {
-        tags.Make = make;
-      }
-      const model = formatTags['com.apple.quicktime.model'];
-      if (model && typeof model === 'string') {
-        tags.Model = model;
-      }
-
-      // Android
-      if (!tags.Make) {
-        const androidMake = formatTags['com.android.manufacturer'];
-        if (androidMake && typeof androidMake === 'string') {
-          tags.Make = androidMake;
-        }
-      }
-      if (!tags.Model) {
-        const androidModel = formatTags['com.android.model'];
-        if (androidModel && typeof androidModel === 'string') {
-          tags.Model = androidModel;
-        }
-      }
-
-      // --- Description / comment ---
-      const comment = formatTags['com.apple.quicktime.comment'];
-      if (comment && typeof comment === 'string') {
-        tags.Description = comment;
-      }
-
-      // --- Keywords (semicolon-separated in QuickTime) ---
-      const keywords = formatTags['com.apple.quicktime.keywords'];
-      if (keywords && typeof keywords === 'string') {
-        tags.Keywords = keywords
-          .split(';')
-          .map((k) => k.trim())
-          .filter(Boolean);
-      }
-
-      // --- Software (firmware on DJI drones) ---
-      const software = formatTags['com.apple.quicktime.software'];
-      if (software && typeof software === 'string') {
-        (tags as Record<string, unknown>)['Software'] = software;
-      }
-    }
+    applyVideoFormatTags(tags, formatTags);
 
     return { tags, audio, video, packets, format };
   }
@@ -1596,216 +1517,5 @@ export class MetadataService extends BaseService {
         return null;
       }
     }
-  }
-
-  // Single-file live photo payload per OpenHarmony MovingPhotoFileUtils:
-  // [image bytes][video bytes][cinemagraph info?][versionTag 20B "v<n>_f<n>[_c]"][durationTag 20B]["LIVE_" + liveSize 20B]
-  // where liveSize = videoSize + 20 + cinemagraphLength, so the video ends at fileSize - extraDataSize.
-  private async processOhosLivePhoto(
-    filePath: string,
-    fileSize: number,
-    liveSize: number,
-    extraDataSize?: number,
-  ): Promise<Buffer> {
-    if (liveSize < 0) {
-      throw new Error(`Invalid Ohos live photo metadata: liveSize=${liveSize}`);
-    }
-
-    const videoStart = fileSize - liveSize - 40;
-    const videoEnd = fileSize - (extraDataSize ?? 60);
-    if (videoStart < 0 || videoStart >= videoEnd) {
-      throw new Error(
-        `Invalid Ohos live photo layout: fileSize=${fileSize}, liveSize=${liveSize}, extraDataSize=${extraDataSize}`,
-      );
-    }
-
-    const videoLength = videoEnd - videoStart;
-    const fd = await fs.open(filePath, 'r');
-
-    try {
-      const video = Buffer.alloc(videoLength);
-      await fd.read(video, 0, videoLength, videoStart);
-      return video;
-    } finally {
-      await fd.close();
-    }
-  }
-
-  private findOhosLivePhotoId(buffer: Buffer, marker?: string): string | undefined {
-    const text = buffer.toString('latin1');
-    const markerIndex = marker ? text.indexOf(marker) : -1;
-    const haystack = marker && markerIndex >= 0 ? text.slice(markerIndex) : text;
-    return OHOS_LIVE_PHOTO_VIDEO_ID_REGEX.exec(haystack)?.[0];
-  }
-
-  private async readOhosLivePhotoIdFromImage(filePath: string, fileSize: number): Promise<string | undefined> {
-    const headLength = Math.min(fileSize, 8 * 1024 * 1024);
-    const tailLength = Math.min(fileSize, 2 * 1024 * 1024);
-    const fd = await fs.open(filePath, 'r');
-
-    try {
-      const head = Buffer.alloc(headLength);
-      const { bytesRead: headBytesRead } = await fd.read(head, 0, headLength, 0);
-      const headMatch = this.findOhosLivePhotoId(head.slice(0, headBytesRead));
-      if (headMatch) {
-        return headMatch;
-      }
-
-      if (fileSize <= headLength) {
-        return undefined;
-      }
-
-      const tail = Buffer.alloc(tailLength);
-      const { bytesRead: tailBytesRead } = await fd.read(tail, 0, tailLength, fileSize - tailLength);
-      return this.findOhosLivePhotoId(tail.slice(0, tailBytesRead));
-    } finally {
-      await fd.close();
-    }
-  }
-
-  private async checkOhosLivePhoto(filePath: string, assetType: AssetType): Promise<OhosLivePhotoCheckResult> {
-    let hasOhosLivePhoto = 0;
-    let ohosVideoOffset = -1;
-    let stats: Stats;
-    try {
-      stats = await fs.stat(filePath);
-    } catch {
-      return { hasOhosLivePhoto, ohosFileSize: 0, ohosVideoOffset };
-    }
-
-    const ohosFileSize = stats.size;
-    // smallest possible single-file live photo: 60B trailer + at least 1 byte of video
-    const minSize = 61;
-    if (ohosFileSize < minSize) {
-      return { hasOhosLivePhoto, ohosFileSize, ohosVideoOffset };
-    }
-    if (assetType === AssetType.Image) {
-      const tailLength = Math.min(64, ohosFileSize);
-      const tailBuffer = Buffer.alloc(tailLength);
-      const fd = await fs.open(filePath, 'r');
-      try {
-        await fd.read(tailBuffer, 0, tailLength, ohosFileSize - tailLength);
-      } finally {
-        await fd.close();
-      }
-
-      const liveTag = tailBuffer.subarray(tailLength - 20).toString('latin1');
-      if (liveTag.startsWith('LIVE_')) {
-        // parseInt mirrors the official atoi: leading digits only, padding stops the parse
-        const liveSize = Number.parseInt(liveTag.slice(5), 10);
-        // official validity bounds: imageSize = fileSize - liveSize - 40 > 0 and videoSize = liveSize - 20 > 0
-        if (!Number.isNaN(liveSize) && liveSize > 20 && liveSize < ohosFileSize - 40) {
-          const versionTag = tailBuffer.subarray(tailLength - 60, tailLength - 40).toString('latin1').trim();
-          const versionMatch = /^[vV]\d+_[fF]\d+(_c)?$/.exec(versionTag);
-          if (versionMatch) {
-            let extraDataSize = 60;
-            if (versionMatch[1] === '_c') {
-              if (tailLength < 64) {
-                return { hasOhosLivePhoto, ohosFileSize, ohosVideoOffset };
-              }
-              // cinemagraph length: 4 raw big-endian bytes right before the standard 60B trailer
-              const cineLength = tailBuffer.readUInt32BE(tailLength - 64);
-              extraDataSize = 60 + 4 + cineLength;
-            }
-            hasOhosLivePhoto = 1;
-            return { hasOhosLivePhoto, ohosFileSize, ohosVideoOffset: liveSize, ohosExtraDataSize: extraDataSize, source: 'embedded' };
-          }
-        }
-      }
-    }
-
-    let startPos: number = 0;
-    const tailLen_2 = 2 * 1024 * 1024; // scan last 2 MiB for MovingPhotoMeta
-
-    if (!hasOhosLivePhoto && assetType === AssetType.Image) {
-      startPos = Math.max(0, ohosFileSize - tailLen_2);
-    }
-
-    if (startPos < 0) {
-      hasOhosLivePhoto = 0;
-      return { hasOhosLivePhoto, ohosFileSize, ohosVideoOffset };
-    }
-
-    if (assetType === AssetType.Image) {
-      const buffer = Buffer.alloc(tailLen_2);
-      const fd_2 = await fs.open(filePath, 'r');
-      try {
-        const { bytesRead } = await fd_2.read(buffer, 0, tailLen_2, startPos);
-        const hay = buffer.slice(0, bytesRead); // 只取有效字节
-        const needle = Buffer.from('MovingPhotoMeta', 'utf8');
-        const foundIndex = hay.indexOf(needle);
-        const isMatch = foundIndex !== -1;
-        hasOhosLivePhoto = isMatch ? 2 : 0;
-        if (isMatch) {
-          hasOhosLivePhoto = 2;
-          return {
-            hasOhosLivePhoto,
-            ohosFileSize,
-            ohosVideoOffset,
-            ohosLivePhotoId: await this.readOhosLivePhotoIdFromImage(filePath, ohosFileSize),
-            source: 'metadata',
-          };
-        }
-      } finally {
-        await fd_2.close();
-      }
-    }
-
-    //-------------------XtStyle (aiEnhanced)-------------------
-    if (!hasOhosLivePhoto && assetType === AssetType.Image) {
-      const tailLen3 = 100;
-      const startPos3 = Math.max(0, ohosFileSize - tailLen3);
-
-      const buffer3 = Buffer.alloc(tailLen3);
-      const fd3 = await fs.open(filePath, 'r');
-      try {
-        const { bytesRead } = await fd3.read(buffer3, 0, tailLen3, startPos3);
-        const hay = buffer3.slice(0, bytesRead);
-        const needle = Buffer.from('XtStyle', 'utf8');
-        const foundIndex = hay.indexOf(needle);
-        if (foundIndex !== -1) {
-          hasOhosLivePhoto = 2;
-          return {
-            hasOhosLivePhoto,
-            ohosFileSize,
-            ohosVideoOffset,
-            ohosLivePhotoId: await this.readOhosLivePhotoIdFromImage(filePath, ohosFileSize),
-            source: 'xtStyle',
-          };
-        }
-      } finally {
-        await fd3.close();
-      }
-    }
-
-    //-------------------HM0S NEXT 5.1-------------------------
-
-    if (assetType === AssetType.Video) {
-      const tailLen = 4096;
-      const startPos4 = Math.max(0, ohosFileSize - tailLen);
-
-      const buffer4 = Buffer.alloc(tailLen);
-      const fd4 = await fs.open(filePath, 'r');
-      try {
-        const { bytesRead } = await fd4.read(buffer4, 0, tailLen, startPos4);
-        const hay = buffer4.slice(0, bytesRead); // 只取有效字节
-        const needle = Buffer.from('mdtacom.openharmony.covertime', 'utf8');
-        const foundIndex = hay.indexOf(needle);
-        const isMatch = foundIndex !== -1;
-        hasOhosLivePhoto = isMatch ? 2 : 0;
-        const ohosLivePhotoId = isMatch ? this.findOhosLivePhotoId(hay, 'com.openharmony.videoId') : undefined;
-        return {
-          hasOhosLivePhoto,
-          ohosFileSize,
-          ohosVideoOffset,
-          ohosLivePhotoId,
-          source: isMatch ? 'videoCoverTime' : undefined,
-        };
-      } finally {
-        await fd4.close();
-      }
-    }
-
-    return { hasOhosLivePhoto, ohosFileSize, ohosVideoOffset };
   }
 }
