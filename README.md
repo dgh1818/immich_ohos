@@ -99,12 +99,12 @@
 在与 Compose 文件配套、提供给 `immich-server` 的 `.env` 中按需设置：
 
 ```dotenv
-# 支持密钥回退的新版服务端只需填写一把已开通两项服务的 API Key
+# 当前发布版可以在两个变量中填写同一把已开通两项服务的 API Key
 PETALMAP_WEB_KEY=你的Petal_Maps_API_Key
 
 # Petal Maps 逆地理编码
 GEOCODE_WITH_PETALMAP=true
-# PETALMAP_GEOCODE_KEYS=另一把逆地理编码密钥
+PETALMAP_GEOCODE_KEYS=你的Petal_Maps_API_Key
 
 # 或使用高德逆地理编码
 GEOCODE_WITH_AMAP=false
