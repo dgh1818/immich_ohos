@@ -42,7 +42,7 @@ These optional variables are passed to the server container through its `env_fil
 | `AMAP_GEOCODE_KEYS`     | Amap reverse-geocoding keys.                                                       |
 | `CUVA_TO_ISO_HDR`       | Set to `true` to convert supported Huawei CUVA HDR originals to ISO HDR.           |
 
-The web map switch is in the administrator's map settings and is off by default. The web and reverse-geocoding variables may use the same key when the necessary Huawei services are enabled.
+The web map switch is in the administrator's map settings and is off by default. To use one key for both features, enter the same key in `PETALMAP_WEB_KEY` and `PETALMAP_GEOCODE_KEYS`; it must have access to both Huawei services. Different keys can also be used, and neither variable falls back to the other.
 
 ## General
 
