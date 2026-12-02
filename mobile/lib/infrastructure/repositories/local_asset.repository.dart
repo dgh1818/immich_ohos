@@ -11,6 +11,7 @@ import 'package:immich_mobile/data/db/main/table/local/asset.drift.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.drift.dart';
+import 'package:immich_mobile/infrastructure/repositories/ohos_live_photo_checksum.repository.dart';
 
 class RemovalCandidatesResult {
   final List<LocalAsset> assets;
@@ -30,7 +31,7 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
         _db.localAssetEntity.select().addColumns([_db.remoteAssetEntity.id]).join([
             leftOuterJoin(
               _db.remoteAssetEntity,
-              _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum) &
+              CustomExpression<bool>(ohosLivePhotoChecksumMatch('local_asset_entity', 'remote_asset_entity')) &
                   _db.remoteAssetEntity.ownerId.isInQuery(
                     _db.selectOnly(_db.authUserEntity)
                       ..addColumns([_db.authUserEntity.id])

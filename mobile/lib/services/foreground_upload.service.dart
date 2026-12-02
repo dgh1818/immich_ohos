@@ -22,6 +22,8 @@ import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart';
+import 'package:immich_mobile/services/ohos_live_photo_sidecar.service.dart';
+import 'package:immich_mobile/services/ohos_live_photo_upload.dart';
 import 'package:logging/logging.dart';
 import 'package:openapi/api.dart';
 import 'package:path/path.dart' as p;
@@ -242,10 +244,13 @@ class ForegroundUploadService {
       return;
     }
 
+    OhosLivePhotoUpload? embedded;
     try {
+      embedded = await OhosLivePhotoUpload.prepare(imageFile, videoFile);
       final imageStats = await imageFile.stat();
       final imageName = _fileNameFromUriOrPath(imageOriginalPath);
       final videoName = p.setExtension(imageName, p.extension(_fileNameFromUriOrPath(videoOriginalPath)));
+      final contentIdentifier = embedded == null ? ohosLivePhotoContentIdentifier(imageOriginalPath) : null;
       final fields = {
         // deviceAssetId/deviceId required by server v2.7.5 and below (drop in v4.0 per #27818).
         'deviceAssetId': imageFileId,
@@ -257,7 +262,9 @@ class ForegroundUploadService {
       };
 
       final videoResult = await _uploadRepository.uploadFile(
-        file: videoFile,
+        file: embedded?.video ?? videoFile,
+        uploadChecksum: embedded?.videoChecksum,
+        livePhotoContentIdentifier: contentIdentifier,
         originalFileName: videoName,
         fields: fields,
         cancelToken: cancelToken,
@@ -274,7 +281,9 @@ class ForegroundUploadService {
       }
 
       final imageResult = await _uploadRepository.uploadFile(
-        file: imageFile,
+        file: embedded?.photo ?? imageFile,
+        uploadChecksum: embedded?.photoChecksum,
+        livePhotoContentIdentifier: contentIdentifier,
         originalFileName: imageName,
         fields: {...fields, 'livePhotoVideoId': videoResult.remoteAssetId!},
         cancelToken: cancelToken,
@@ -293,6 +302,7 @@ class ForegroundUploadService {
       onError?.call(imageFileId, e.toString());
       onError?.call(videoFileId, e.toString());
     } finally {
+      embedded?.dispose();
       await _cleanupShareIntentTempFile(imageOriginalPath, imageFile);
       await _cleanupShareIntentTempFile(videoOriginalPath, videoFile);
     }
@@ -363,11 +373,13 @@ class ForegroundUploadService {
         : t.asset_not_found_on_device_ios;
     File? file;
     File? livePhotoFile;
+    OhosLivePhotoUpload? embedded;
 
     try {
       final remoteId = (await _assetService.getLocalAsset(asset.id))?.remoteId;
       if (remoteId != null) {
-        await _handleUploadSuccess(asset, remoteId, callbacks);
+        final remoteChecksum = Platform.isOhos ? await _backupRepository.readRemoteUploadChecksum(remoteId) : null;
+        await _handleUploadSuccess(asset, remoteId, callbacks, uploadChecksum: remoteChecksum);
         return;
       }
 
@@ -445,12 +457,40 @@ class ForegroundUploadService {
 
       // Upload live photo video first if available
       String? livePhotoVideoId;
+      String? contentIdentifier;
       if (entity.isLivePhoto && livePhotoFile != null) {
+        if (Platform.isOhos) {
+          embedded = await OhosLivePhotoUpload.prepare(isAvailableLocally ? entity.originFile : file, livePhotoFile);
+          if (embedded != null && asset.checksum != null && embedded.sourceChecksum != asset.checksum) {
+            embedded.dispose();
+            embedded = null;
+          }
+          if (embedded == null) {
+            contentIdentifier = ohosLivePhotoContentIdentifier(asset.id);
+          } else {
+            await _backupRepository.rememberOhosLivePhotoUpload(
+              asset.id,
+              embedded.sourceChecksum,
+              embedded.photoChecksum,
+            );
+            final remoteId = await _backupRepository.findUploadedOhosLivePhoto(
+              Store.get(StoreKey.currentUser).id,
+              embedded.sourceChecksum,
+              embedded.photoChecksum,
+            );
+            if (remoteId != null) {
+              callbacks.onSuccess?.call(asset.id, remoteId);
+              return;
+            }
+          }
+        }
         final livePhotoTitle = p.setExtension(originalFileName, p.extension(livePhotoFile.path));
 
         final onProgress = callbacks.onProgress;
         final livePhotoResult = await _uploadRepository.uploadFile(
-          file: livePhotoFile,
+          file: embedded?.video ?? livePhotoFile,
+          uploadChecksum: embedded?.videoChecksum,
+          livePhotoContentIdentifier: contentIdentifier,
           originalFileName: livePhotoTitle,
           // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
           fields: {...fields, 'visibility': AssetVisibility.hidden.toString()},
@@ -463,6 +503,14 @@ class ForegroundUploadService {
 
         if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
           livePhotoVideoId = livePhotoResult.remoteAssetId;
+        }
+        if (embedded != null && livePhotoVideoId == null) {
+          if (livePhotoResult.isCancelled) {
+            shouldAbortUpload = true;
+          } else {
+            callbacks.onError?.call(asset.localId!, livePhotoResult.errorMessage ?? 'Live Photo video upload failed');
+          }
+          return;
         }
       }
 
@@ -488,7 +536,9 @@ class ForegroundUploadService {
 
       final onProgress = callbacks.onProgress;
       final result = await _uploadRepository.uploadFile(
-        file: file,
+        file: embedded?.photo ?? file,
+        uploadChecksum: embedded?.photoChecksum,
+        livePhotoContentIdentifier: livePhotoVideoId == null ? null : contentIdentifier,
         originalFileName: originalFileName,
         fields: fields,
         cancelToken: cancelToken,
@@ -499,7 +549,7 @@ class ForegroundUploadService {
       );
 
       if (result.isSuccess && result.remoteAssetId != null) {
-        await _handleUploadSuccess(asset, result.remoteAssetId!, callbacks);
+        await _handleUploadSuccess(asset, result.remoteAssetId!, callbacks, uploadChecksum: embedded?.photoChecksum);
       } else if (result.isCancelled) {
         shouldAbortUpload = true;
       } else if (result.errorMessage != null) {
@@ -519,6 +569,7 @@ class ForegroundUploadService {
       _logger.severe(() => "Error backup asset: $error", stackTrace);
       callbacks.onError?.call(asset.localId!, error.toString());
     } finally {
+      embedded?.dispose();
       if (Platform.isIOS) {
         try {
           await file?.delete();
@@ -540,10 +591,18 @@ class ForegroundUploadService {
     }
   }
 
-  Future<void> _handleUploadSuccess(LocalAsset asset, String remoteId, UploadCallbacks callbacks) async {
+  Future<void> rememberOhosLivePhotoUpload(String assetId, OhosLivePhotoUpload embedded) =>
+      _backupRepository.rememberOhosLivePhotoUpload(assetId, embedded.sourceChecksum, embedded.photoChecksum);
+
+  Future<void> _handleUploadSuccess(
+    LocalAsset asset,
+    String remoteId,
+    UploadCallbacks callbacks, {
+    String? uploadChecksum,
+  }) async {
     callbacks.onSuccess?.call(asset.localId!, remoteId);
     try {
-      await _assetService.stackEditedUpload(asset.localId!, remoteId, asset.checksum);
+      await _assetService.stackEditedUpload(asset.localId!, remoteId, uploadChecksum ?? asset.checksum);
     } catch (error) {
       _logger.warning("Failed to stack the upload of ${asset.localId}: $error");
     }

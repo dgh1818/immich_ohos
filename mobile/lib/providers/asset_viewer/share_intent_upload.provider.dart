@@ -7,8 +7,10 @@ import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/models/upload/share_intent_attachment.model.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart';
 import 'package:immich_mobile/routing/router.dart';
-import 'package:immich_mobile/services/share_intent_service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
+import 'package:immich_mobile/services/ohos_live_photo_sidecar.service.dart';
+import 'package:immich_mobile/services/ohos_live_photo_upload.dart';
+import 'package:immich_mobile/services/share_intent_service.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:photo_manager/photo_manager.dart';
@@ -179,12 +181,19 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
 
     final imageName = p.basename(imageFile.path);
     final videoName = p.setExtension(imageName, p.extension(videoFile.path));
-
     final cancelToken = Completer<void>();
 
+    OhosLivePhotoUpload? embedded;
     try {
+      embedded = await OhosLivePhotoUpload.prepare(imageFile, videoFile);
+      if (embedded != null) {
+        await _foregroundUploadService.rememberOhosLivePhotoUpload(entity.id, embedded);
+      }
+      final contentIdentifier = Platform.isOhos && embedded == null ? ohosLivePhotoContentIdentifier(entity.id) : null;
       final videoResult = await _uploadRepository.uploadFile(
-        file: videoFile,
+        file: embedded?.video ?? videoFile,
+        uploadChecksum: embedded?.videoChecksum,
+        livePhotoContentIdentifier: contentIdentifier,
         originalFileName: videoName,
         fields: baseFields,
         cancelToken: cancelToken,
@@ -203,7 +212,9 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
       final imageFields = {...baseFields, 'livePhotoVideoId': videoResult.remoteAssetId!};
 
       final imageResult = await _uploadRepository.uploadFile(
-        file: imageFile,
+        file: embedded?.photo ?? imageFile,
+        uploadChecksum: embedded?.photoChecksum,
+        livePhotoContentIdentifier: contentIdentifier,
         originalFileName: imageName,
         fields: imageFields,
         cancelToken: cancelToken,
@@ -222,6 +233,8 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
     } catch (error) {
       _logger.warning("Live photo upload failed for ${attachment.path}: $error");
       _updateStatus(fileId, UploadStatus.failed);
+    } finally {
+      embedded?.dispose();
     }
 
     return true;

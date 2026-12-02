@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
@@ -7,12 +8,35 @@ import 'package:immich_mobile/data/db/main/table/local/asset.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/backup.repository.drift.dart';
+import 'package:immich_mobile/infrastructure/repositories/ohos_live_photo_checksum.repository.dart';
 
 @DriftAccessor()
 class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMixin {
   BackupRepository(super.attachedDatabase);
 
   Drift get _db => attachedDatabase;
+
+  Future<void> rememberOhosLivePhotoUpload(String assetId, String sourceChecksum, String uploadChecksum) async {
+    await saveOhosLivePhotoChecksum(_db, assetId, sourceChecksum, uploadChecksum);
+    _db.markTablesUpdated([_db.localAssetEntity]);
+  }
+
+  Future<String?> readRemoteUploadChecksum(String remoteId) async {
+    final query = _db.select(_db.remoteAssetEntity)..where((asset) => asset.id.equals(remoteId));
+    return (await query.getSingleOrNull())?.checksum;
+  }
+
+  Future<String?> findUploadedOhosLivePhoto(String userId, String sourceChecksum, String uploadChecksum) async {
+    final query = _db.select(_db.remoteAssetEntity)
+      ..where(
+        (asset) =>
+            asset.ownerId.equals(userId) &
+            asset.checksum.isIn([sourceChecksum, uploadChecksum]) &
+            asset.livePhotoVideoId.isNotNull(),
+      )
+      ..limit(1);
+    return (await query.getSingleOrNull())?.id;
+  }
 
   JoinedSelectStatement<$LocalAlbumAssetEntityTable, LocalAlbumAssetEntityData> _getExcludedSubquery() {
     return _db.localAlbumAssetEntity.selectOnly()
@@ -35,14 +59,28 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
   ///              (includes processing)
   /// - processing: number of those assets that are still preparing/have a null checksum
   Future<({int total, int remainder, int processing})> getAllCounts(String userId) async {
-    const sql = '''
+    final remainderFilter = Platform.isOhos
+        ? '''
+          NOT EXISTS (
+              SELECT 1 FROM main.remote_asset_entity rae
+              WHERE ${ohosLivePhotoChecksumMatch('lae', 'rae')} AND rae.owner_id = ?1
+          )
+          '''
+        : 'rae.id IS NULL';
+    final remoteJoin = Platform.isOhos
+        ? ''
+        : '''
+          LEFT JOIN main.remote_asset_entity rae
+              ON lae.checksum = rae.checksum AND rae.owner_id = ?1
+          ''';
+    final sql =
+        '''
         SELECT
         COUNT(*) AS total_count,
         COUNT(*) FILTER (WHERE lae.checksum IS NULL) AS processing_count,
-        COUNT(*) FILTER (WHERE rae.id IS NULL) AS remainder_count
+        COUNT(*) FILTER (WHERE $remainderFilter) AS remainder_count
         FROM local_asset_entity lae
-        LEFT JOIN main.remote_asset_entity rae
-            ON lae.checksum = rae.checksum AND rae.owner_id = ?1
+        $remoteJoin
         WHERE EXISTS (
             SELECT 1
             FROM local_album_asset_entity laa
@@ -99,7 +137,8 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
               _db.remoteAssetEntity.selectOnly()
                 ..addColumns([_db.remoteAssetEntity.checksum])
                 ..where(
-                  _db.remoteAssetEntity.checksum.equalsExp(lae.checksum) & _db.remoteAssetEntity.ownerId.equals(userId),
+                  CustomExpression<bool>(ohosLivePhotoChecksumMatch('local_asset_entity', 'remote_asset_entity')) &
+                      _db.remoteAssetEntity.ownerId.equals(userId),
                 ),
             ) &
             lae.id.isNotInQuery(_getExcludedSubquery()),

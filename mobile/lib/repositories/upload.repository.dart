@@ -10,6 +10,7 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
 import 'package:immich_mobile/services/api.service.dart';
+import 'package:immich_mobile/services/ohos_live_photo_sidecar.service.dart';
 import 'package:logging/logging.dart';
 import 'package:ohos_http/ohos_http.dart';
 
@@ -64,6 +65,36 @@ class UploadRepository {
     return FileDownloader().start();
   }
 
+  Future<void> confirmOhosDuplicateLivePhoto(String photoId, String videoId, {Future<void>? abortTrigger}) async {
+    final endpoint = Store.get(StoreKey.serverEndpoint);
+    final uri = Uri.parse('$endpoint/assets/${Uri.encodeComponent(photoId)}');
+    Future<Map<String, dynamic>> request(String method) async {
+      final request = AbortableRequest(method, uri, abortTrigger: abortTrigger);
+      request.headers.addAll(ApiService.getAuthenticatedRequestHeaders(uri.toString()));
+      if (method == 'PUT') {
+        request.headers['Content-Type'] = 'application/json';
+        request.body = jsonEncode({'livePhotoVideoId': videoId});
+      }
+      final response = await NetworkRepository.client.send(request);
+      final body = await response.stream.bytesToString();
+      if (response.statusCode != 200) {
+        throw ClientException('Live Photo link check failed (HTTP ${response.statusCode})', uri);
+      }
+      return jsonDecode(body) as Map<String, dynamic>;
+    }
+
+    final linkedVideo = (await request('GET'))['livePhotoVideoId'];
+    if (linkedVideo == videoId) {
+      return;
+    }
+    if (linkedVideo != null) {
+      throw ClientException('Live Photo already links to a different video', uri);
+    }
+    if ((await request('PUT'))['livePhotoVideoId'] != videoId) {
+      throw ClientException('Server did not confirm the Live Photo link', uri);
+    }
+  }
+
   Future<UploadResult> uploadFile({
     required File file,
     required String originalFileName,
@@ -72,6 +103,8 @@ class UploadRepository {
     void Function(int bytes, int totalBytes)? onProgress,
     required String logContext,
     Client? httpClient,
+    String? livePhotoContentIdentifier,
+    String? uploadChecksum,
   }) async {
     final String savedEndpoint = Store.get(StoreKey.serverEndpoint);
     final Uri uploadUri = Uri.parse('$savedEndpoint/assets');
@@ -88,9 +121,14 @@ class UploadRepository {
       return request;
     }
 
+    File? sidecar;
+
     OhosMultipartRequest buildOhosRequest() {
       final request = OhosMultipartRequest('POST', uploadUri);
       request.headers.addAll(ApiService.getAuthenticatedRequestHeaders(uploadUri.toString()));
+      if (uploadChecksum != null) {
+        request.headers['x-immich-checksum'] = uploadChecksum;
+      }
       request.fields.addAll(fields);
       request.files.add(
         OhosMultipartFile(
@@ -100,12 +138,16 @@ class UploadRepository {
           contentType: 'application/octet-stream',
         ),
       );
+      addOhosLivePhotoSidecarPart(request, sidecar, originalFileName);
       request.onProgress = onProgress;
       request.abortTrigger = cancelToken?.future;
       return request;
     }
 
     try {
+      if (Platform.isOhos && livePhotoContentIdentifier != null) {
+        sidecar = await createOhosLivePhotoSidecar(livePhotoContentIdentifier);
+      }
       final client = httpClient ?? NetworkRepository.client;
       StreamedResponse response;
       try {
@@ -142,18 +184,29 @@ class UploadRepository {
         return UploadResult.error(statusCode: response.statusCode, errorMessage: errorMessage);
       }
 
+      late Map<String, dynamic> responseBody;
+      late String remoteAssetId;
       try {
-        final responseBody = jsonDecode(responseBodyString);
-        return UploadResult.success(remoteAssetId: responseBody['id'] as String);
+        responseBody = jsonDecode(responseBodyString) as Map<String, dynamic>;
+        remoteAssetId = responseBody['id'] as String;
       } catch (e) {
         return UploadResult.error(errorMessage: 'Failed to parse server response');
       }
+      final videoId = fields['livePhotoVideoId'];
+      if (Platform.isOhos && videoId != null && responseBody['status'] == 'duplicate') {
+        await confirmOhosDuplicateLivePhoto(remoteAssetId, videoId, abortTrigger: cancelToken?.future);
+      }
+      return UploadResult.success(remoteAssetId: remoteAssetId);
     } on RequestAbortedException {
       logger.warning("Upload $logContext was cancelled");
       return UploadResult.cancelled();
     } catch (error, stackTrace) {
       logger.warning("Error uploading $logContext", error, stackTrace);
       return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
+    } finally {
+      if (sidecar != null) {
+        deleteOhosLivePhotoSidecar(sidecar);
+      }
     }
   }
 }
