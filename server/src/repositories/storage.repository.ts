@@ -159,11 +159,14 @@ export class StorageRepository {
     return JSON.parse(file) as T;
   }
 
-  async checkFileExists(filepath: string, mode = constants.F_OK): Promise<boolean> {
+  async checkFileExists(filepath: string, mode = constants.F_OK, strict = false): Promise<boolean> {
     try {
       await fs.access(filepath, mode);
       return true;
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error;
+      }
       return false;
     }
   }

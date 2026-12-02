@@ -30,6 +30,7 @@ export interface MoveRequest {
   oldPath: string | null;
   newPath: string;
   timeoutMs?: number;
+  resumeExistingTarget?: { id: string; oldPath: string };
   assetInfo?: {
     sizeInBytes: number;
     checksum: Buffer;
@@ -197,7 +198,7 @@ export class StorageCore {
   }
 
   async moveFile(request: MoveRequest) {
-    const { entityId, ownerId, pathType, oldPath, newPath, assetInfo, timeoutMs } = request;
+    const { entityId, ownerId, pathType, oldPath, newPath, assetInfo, timeoutMs, resumeExistingTarget } = request;
     if (!oldPath || oldPath === newPath) {
       return true;
     }
@@ -215,12 +216,35 @@ export class StorageCore {
 
     try {
       let move = await this.moveRepository.getByEntity(entityId, pathType);
+      if (
+        resumeExistingTarget &&
+        (!move ||
+          move.id !== resumeExistingTarget.id ||
+          move.oldPath !== resumeExistingTarget.oldPath ||
+          move.newPath !== newPath)
+      ) {
+        return false;
+      }
       if (move) {
         this.logger.log(`Attempting to finish incomplete move: ${move.oldPath} => ${move.newPath}`);
-        const oldPathExists = await this.storageRepository.checkFileExists(move.oldPath);
-        const newPathExists = await this.storageRepository.checkFileExists(move.newPath);
+        const oldPathExists = await this.storageRepository.checkFileExists(move.oldPath, undefined, true);
+        const newPathExists =
+          resumeExistingTarget || !oldPathExists
+            ? await this.storageRepository.checkFileExists(move.newPath, undefined, true)
+            : false;
+        if (resumeExistingTarget && (!newPathExists || (oldPathExists && move.oldPath !== move.newPath))) {
+          return false;
+        }
+        if (
+          resumeExistingTarget &&
+          oldPath !== move.oldPath &&
+          oldPath !== move.newPath &&
+          (await this.storageRepository.checkFileExists(oldPath, undefined, true))
+        ) {
+          return false;
+        }
         const newPathCheck = newPathExists ? move.newPath : null;
-        const actualPath = oldPathExists ? move.oldPath : newPathCheck;
+        const actualPath = resumeExistingTarget ? newPathCheck : oldPathExists ? move.oldPath : newPathCheck;
         if (!actualPath) {
           this.logger.warn('Unable to complete move. File does not exist at either location.');
           return false;
@@ -315,9 +339,8 @@ export class StorageCore {
     assetInfo?: { sizeInBytes: number; checksum: Buffer },
     signal?: AbortSignal,
   ) {
-    const oldStat = await this.storageRepository.stat(oldPath);
     const newStat = await this.storageRepository.stat(newPath);
-    const oldPathSize = assetInfo ? assetInfo.sizeInBytes : oldStat.size;
+    const oldPathSize = assetInfo ? assetInfo.sizeInBytes : (await this.storageRepository.stat(oldPath)).size;
     const newPathSize = newStat.size;
     this.logger.debug(`File size check: ${newPathSize} === ${oldPathSize}`);
     if (newPathSize !== oldPathSize) {

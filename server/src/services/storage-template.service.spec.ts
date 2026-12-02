@@ -24,8 +24,15 @@ describe(StorageTemplateService.name, () => {
     ({ sut, mocks } = newTestService(StorageTemplateService));
 
     mocks.systemMetadata.get.mockResolvedValue({ storageTemplate: { enabled: true } });
+    mocks.move.create.mockImplementation(async (move) => ({ ...move, id: 'test-move' }));
 
-    sut.onConfigInit({ newConfig: defaults });
+    const config = structuredClone(defaults);
+    config.storageTemplate.template = '{{y}}/{{y}}-{{MM}}-{{dd}}/{{filename}}';
+    sut.onConfigInit({ newConfig: config });
+  });
+
+  it('keeps the fork storage template defaults', () => {
+    expect(defaults.storageTemplate).toMatchObject({ enabled: true, template: '{{album}}/{{filename}}' });
   });
 
   describe('onConfigValidate', () => {
@@ -483,7 +490,8 @@ describe(StorageTemplateService.name, () => {
       await expect(sut.handleMigrationSingle({ id: asset.id })).resolves.toBe(JobStatus.Success);
 
       expect(mocks.assetJob.getForStorageTemplateJob).toHaveBeenCalledWith(asset.id);
-      expect(mocks.storage.checkFileExists).toHaveBeenCalledTimes(3);
+      expect(mocks.storage.checkFileExists).toHaveBeenCalledWith(asset.originalPath, undefined, true);
+      expect(mocks.storage.checkFileExists).not.toHaveBeenCalledWith(previousFailedNewPath, undefined, true);
       expect(mocks.storage.rename).toHaveBeenCalledWith(asset.originalPath, newPath);
       expect(mocks.move.update).toHaveBeenCalledWith('123', {
         id: '123',
@@ -511,7 +519,12 @@ describe(StorageTemplateService.name, () => {
       const newPath = `/data/library/${asset.ownerId}/2022/2022-06-19/${asset.originalFileName}`;
 
       mocks.storage.checkFileExists.mockImplementation((path) => Promise.resolve(path === previousFailedNewPath));
-      mocks.storage.stat.mockResolvedValue({ size: 5000 } as Stats);
+      mocks.storage.stat.mockImplementation(async (path) => {
+        if (path === asset.originalPath) {
+          throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
+        }
+        return { size: 5000 } as Stats;
+      });
       mocks.crypto.hashFile.mockResolvedValue(asset.checksum);
       mocks.move.getByEntity.mockResolvedValue({
         id: '123',
@@ -534,6 +547,8 @@ describe(StorageTemplateService.name, () => {
       expect(mocks.assetJob.getForStorageTemplateJob).toHaveBeenCalledWith(asset.id);
       expect(mocks.storage.checkFileExists).toHaveBeenCalledTimes(3);
       expect(mocks.storage.stat).toHaveBeenCalledWith(previousFailedNewPath);
+      expect(mocks.storage.stat).not.toHaveBeenCalledWith(asset.originalPath);
+      expect(mocks.crypto.hashFile).toHaveBeenCalledWith(previousFailedNewPath, expect.any(AbortSignal));
       expect(mocks.storage.rename).toHaveBeenCalledWith(previousFailedNewPath, newPath);
       expect(mocks.storage.copyFile).not.toHaveBeenCalled();
       expect(mocks.move.update).toHaveBeenCalledWith('123', { id: '123', oldPath: previousFailedNewPath, newPath });
@@ -546,7 +561,7 @@ describe(StorageTemplateService.name, () => {
         fileCreatedAt: new Date('2022-06-19T23:41:36.910Z'),
       })
         .owner(user)
-        .exif()
+        .exif({ fileSizeInByte: 5000 })
         .build();
 
       mocks.user.get.mockResolvedValue(user);
@@ -564,11 +579,12 @@ describe(StorageTemplateService.name, () => {
         newPath,
       });
 
-      await expect(sut.handleMigrationSingle({ id: asset.id })).resolves.toBe(JobStatus.Success);
+      await expect(sut.handleMigrationSingle({ id: asset.id })).resolves.toBe(JobStatus.Failed);
 
       expect(mocks.assetJob.getForStorageTemplateJob).toHaveBeenCalledWith(asset.id);
       expect(mocks.storage.checkFileExists).toHaveBeenCalledTimes(1);
       expect(mocks.storage.stat).toHaveBeenCalledWith(newPath);
+      expect(mocks.crypto.hashFile).toHaveBeenCalledWith(newPath, expect.any(AbortSignal));
       expect(mocks.move.create).toHaveBeenCalledWith({
         entityId: asset.id,
         pathType: AssetPathType.Original,
@@ -576,10 +592,14 @@ describe(StorageTemplateService.name, () => {
         newPath,
       });
       expect(mocks.storage.rename).toHaveBeenCalledWith(asset.originalPath, newPath);
-      expect(mocks.storage.copyFile).toHaveBeenCalledWith(asset.originalPath, newPath);
+      expect(mocks.storage.copyFile).toHaveBeenCalledWith(asset.originalPath, newPath, expect.any(AbortSignal));
       expect(mocks.storage.unlink).toHaveBeenCalledWith(newPath);
       expect(mocks.storage.unlink).toHaveBeenCalledTimes(1);
       expect(mocks.asset.update).not.toHaveBeenCalled();
+      expect(mocks.systemMetadata.set).toHaveBeenCalledWith(
+        SystemMetadataKey.StorageTemplateMigration,
+        expect.objectContaining({ failures: [expect.objectContaining({ assetId: asset.id, stage: 'move-original' })] }),
+      );
     });
 
     const testAsset = AssetFactory.from().exif({ fileSizeInByte: 12_345 }).build();
@@ -614,7 +634,7 @@ describe(StorageTemplateService.name, () => {
           newPath,
         });
 
-        await expect(sut.handleMigrationSingle({ id: testAsset.id })).resolves.toBe(JobStatus.Success);
+        await expect(sut.handleMigrationSingle({ id: testAsset.id })).resolves.toBe(JobStatus.Failed);
 
         expect(mocks.assetJob.getForStorageTemplateJob).toHaveBeenCalledWith(testAsset.id);
         expect(mocks.storage.checkFileExists).toHaveBeenCalledTimes(3);
@@ -623,6 +643,12 @@ describe(StorageTemplateService.name, () => {
         expect(mocks.storage.copyFile).not.toHaveBeenCalled();
         expect(mocks.move.update).not.toHaveBeenCalled();
         expect(mocks.asset.update).not.toHaveBeenCalled();
+        expect(mocks.systemMetadata.set).toHaveBeenCalledWith(
+          SystemMetadataKey.StorageTemplateMigration,
+          expect.objectContaining({
+            failures: [expect.objectContaining({ assetId: testAsset.id, stage: 'move-original' })],
+          }),
+        );
       },
     );
   });
@@ -672,45 +698,61 @@ describe(StorageTemplateService.name, () => {
     });
 
     it('should skip when an asset already matches the template', async () => {
+      const user = UserFactory.create();
       const asset = AssetFactory.from({
-        originalPath: '/data/library/user-id/2023/2023-02-23/asset-id.jpg',
+        originalPath: `/data/library/${user.id}/2023/2023-02-23/asset-id.jpg`,
+        originalFileName: 'asset-id.jpg',
+        fileCreatedAt: new Date('2023-02-23T12:00:00.000Z'),
       })
+        .owner(user)
         .exif()
         .build();
 
       mocks.assetJob.getStorageTemplateJobPage
         .mockResolvedValueOnce([getForStorageTemplate(asset)])
         .mockResolvedValueOnce([]);
-      mocks.user.getList.mockResolvedValue([userStub.user1]);
+      mocks.user.getList.mockResolvedValue([user]);
 
       await sut.handleMigration();
 
       expect(mocks.assetJob.getStorageTemplateJobPage).toHaveBeenCalled();
       expect(mocks.storage.rename).not.toHaveBeenCalled();
       expect(mocks.storage.copyFile).not.toHaveBeenCalled();
-      expect(mocks.storage.checkFileExists).not.toHaveBeenCalledTimes(2);
+      expect(mocks.storage.checkFileExists).not.toHaveBeenCalled();
       expect(mocks.asset.update).not.toHaveBeenCalled();
+      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
+        SystemMetadataKey.StorageTemplateMigration,
+        expect.objectContaining({ failed: 0 }),
+      );
     });
 
     it('should skip when an asset is probably a duplicate', async () => {
+      const user = UserFactory.create();
       const asset = AssetFactory.from({
-        originalPath: '/data/library/user-id/2023/2023-02-23/asset-id+1.jpg',
+        originalPath: `/data/library/${user.id}/2023/2023-02-23/asset-id+1.jpg`,
+        originalFileName: 'asset-id.jpg',
+        fileCreatedAt: new Date('2023-02-23T12:00:00.000Z'),
       })
+        .owner(user)
         .exif()
         .build();
 
       mocks.assetJob.getStorageTemplateJobPage
         .mockResolvedValueOnce([getForStorageTemplate(asset)])
         .mockResolvedValueOnce([]);
-      mocks.user.getList.mockResolvedValue([userStub.user1]);
+      mocks.user.getList.mockResolvedValue([user]);
 
       await sut.handleMigration();
 
       expect(mocks.assetJob.getStorageTemplateJobPage).toHaveBeenCalled();
       expect(mocks.storage.rename).not.toHaveBeenCalled();
       expect(mocks.storage.copyFile).not.toHaveBeenCalled();
-      expect(mocks.storage.checkFileExists).not.toHaveBeenCalledTimes(2);
+      expect(mocks.storage.checkFileExists).not.toHaveBeenCalled();
       expect(mocks.asset.update).not.toHaveBeenCalled();
+      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
+        SystemMetadataKey.StorageTemplateMigration,
+        expect.objectContaining({ failed: 0 }),
+      );
     });
 
     it('should move an asset', async () => {
@@ -799,14 +841,7 @@ describe(StorageTemplateService.name, () => {
         oldPath,
         newPath,
       });
-      mocks.storage.stat.mockResolvedValueOnce({
-        atime: new Date(),
-        mtime: new Date(),
-      } as Stats);
-      mocks.storage.stat.mockResolvedValueOnce({
-        size: 5000,
-      } as Stats);
-      mocks.storage.stat.mockResolvedValueOnce({
+      mocks.storage.stat.mockResolvedValue({
         size: 5000,
         atime: new Date(),
         mtime: new Date(),
@@ -817,7 +852,7 @@ describe(StorageTemplateService.name, () => {
 
       expect(mocks.assetJob.getStorageTemplateJobPage).toHaveBeenCalled();
       expect(mocks.storage.rename).toHaveBeenCalledWith(oldPath, newPath);
-      expect(mocks.storage.copyFile).toHaveBeenCalledWith(oldPath, newPath);
+      expect(mocks.storage.copyFile).toHaveBeenCalledWith(oldPath, newPath, expect.any(AbortSignal));
       expect(mocks.storage.stat).toHaveBeenCalledWith(oldPath);
       expect(mocks.storage.stat).toHaveBeenCalledWith(newPath);
       expect(mocks.storage.utimes).toHaveBeenCalledWith(newPath, expect.any(Date), expect.any(Date));
@@ -861,6 +896,7 @@ describe(StorageTemplateService.name, () => {
       expect(mocks.storage.copyFile).toHaveBeenCalledWith(
         asset.originalPath,
         expect.stringContaining(`/data/library/${user.id}/2022/2022-06-19/${asset.originalFileName}`),
+        expect.any(AbortSignal),
       );
       expect(mocks.storage.stat).toHaveBeenCalledWith(
         expect.stringContaining(`/data/library/${user.id}/2022/2022-06-19/${asset.originalFileName}`),

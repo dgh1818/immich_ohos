@@ -389,7 +389,8 @@ export class StorageTemplateService extends BaseService {
 
       try {
         await options.onStage?.({ stage });
-        newPath = await this.getTemplatePath(asset, metadata, stillPhoto);
+        const [targetPath, resumeExistingTarget] = await this.getTemplatePath(asset, metadata, stillPhoto);
+        newPath = targetPath;
 
         if (!fileSizeInByte) {
           const error = new Error(`Asset ${id} missing exif info`);
@@ -404,6 +405,7 @@ export class StorageTemplateService extends BaseService {
           oldPath,
           newPath,
           timeoutMs: options.timeoutMs,
+          resumeExistingTarget,
           assetInfo: { sizeInBytes: fileSizeInByte, checksum },
         });
         if (!movedOriginal) {
@@ -541,7 +543,7 @@ export class StorageTemplateService extends BaseService {
     asset: StorageAsset,
     metadata: MoveAssetMetadata,
     stillPhoto: StorageAsset = asset,
-  ): Promise<string> {
+  ): Promise<[string, { id: string; oldPath: string } | undefined]> {
     const { storageLabel, filename } = metadata;
 
     try {
@@ -624,11 +626,11 @@ export class StorageTemplateService extends BaseService {
         path.isAbsolute(relativePath)
       ) {
         this.logger.warn(`Skipped attempt to access an invalid path: ${fullPath}. Path should be inside ${rootPath}`);
-        return source;
+        return [source, undefined];
       }
 
       if (source === destination) {
-        return source;
+        return [source, undefined];
       }
 
       /**
@@ -649,26 +651,36 @@ export class StorageTemplateService extends BaseService {
         const diff = source.replace(fullPath, '').replace(`.${extension}`, '');
         const hasDuplicationAnnotation = /^\+\d+$/.test(diff);
         if (hasDuplicationAnnotation) {
-          return source;
+          return [source, undefined];
         }
       }
 
       let duplicateCount = 0;
+      let pendingMove: ReturnType<typeof this.moveRepository.getByEntity> | undefined;
 
       while (true) {
-        const isExists = await this.storageRepository.checkFileExists(destination);
+        const isExists = await this.storageRepository.checkFileExists(destination, undefined, true);
         if (!isExists) {
           break;
+        }
+
+        pendingMove ??= this.moveRepository.getByEntity(asset.id, AssetPathType.Original);
+        const move = await pendingMove;
+        if (
+          move?.newPath === destination &&
+          (move.oldPath === destination || !(await this.storageRepository.checkFileExists(move.oldPath, undefined, true)))
+        ) {
+          return [destination, { id: move.id, oldPath: move.oldPath }];
         }
 
         duplicateCount++;
         destination = `${fullPath}+${duplicateCount}.${extension}`;
       }
 
-      return destination;
+      return [destination, undefined];
     } catch (error: any) {
       this.logger.error(`Unable to get template path for ${filename}: ${error}`);
-      return asset.originalPath;
+      throw error;
     }
   }
 

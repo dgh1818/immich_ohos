@@ -1,5 +1,6 @@
 import mockfs, { symlink } from 'mock-fs';
 import { R_OK } from 'node:constants';
+import fs from 'node:fs/promises';
 import { mkdtempDisposable, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -283,6 +284,20 @@ describe(StorageRepository.name, () => {
   });
 
   describe('checkFileExists', () => {
+    it('only treats a missing file as absent in strict mode', async () => {
+      const denied = Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      const missing = Object.assign(new Error('File not found'), { code: 'ENOENT' });
+      const access = vitest.spyOn(fs, 'access');
+      try {
+        access.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied).mockRejectedValueOnce(missing);
+        await expect(sut.checkFileExists('/file')).resolves.toBe(false);
+        await expect(sut.checkFileExists('/file', undefined, true)).rejects.toBe(denied);
+        await expect(sut.checkFileExists('/file', undefined, true)).resolves.toBe(false);
+      } finally {
+        access.mockRestore();
+      }
+    });
+
     it.for(['PHOTO.xmp', 'photo.XMP'])(
       'should not match %s with different case on a case-sensitive filesystem',
       async (filename, { skip }) => {
