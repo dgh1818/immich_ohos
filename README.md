@@ -99,12 +99,12 @@
 在与 Compose 文件配套、提供给 `immich-server` 的 `.env` 中按需设置：
 
 ```dotenv
-# 网页地图和逆地理编码可使用同一把已开通两项服务的 API Key
+# 支持密钥回退的新版服务端只需填写一把已开通两项服务的 API Key
 PETALMAP_WEB_KEY=你的Petal_Maps_API_Key
 
 # Petal Maps 逆地理编码
 GEOCODE_WITH_PETALMAP=true
-PETALMAP_GEOCODE_KEYS=你的Petal_Maps_API_Key
+# PETALMAP_GEOCODE_KEYS=另一把逆地理编码密钥
 
 # 或使用高德逆地理编码
 GEOCODE_WITH_AMAP=false
@@ -114,7 +114,7 @@ AMAP_GEOCODE_KEYS=
 CUVA_TO_ISO_HDR=true
 ```
 
-网页地图还需在管理后台的“地图”设置中开启“网页使用 Petal Maps”，默认关闭。两项配置可以填写同一把已开通相应能力的密钥，也可以分别使用不同的密钥；程序不会自动从一个变量读取另一个变量。`PETALMAP_WEB_KEY` 会提供给登录用户的浏览器，请按华为平台支持的方式限制密钥使用范围。手机端地图同样需要在 AppGallery Connect 中开通地图服务并使用相应签名。
+网页地图还需在管理后台的“地图”设置中开启“网页使用 Petal Maps”，默认关闭。支持密钥回退的新版服务端中，两个密钥都填时各自使用；只填其中一个时，两项服务共用已填的密钥。`v3.4.2-ohos-v0.0.10` 等旧版尚不支持自动回退，需要分别填写两个变量。`PETALMAP_GEOCODE_KEYS` 支持逗号分隔多把密钥，网页地图回退时使用第一把非空密钥。网页地图使用的密钥会提供给有地图读取权限的用户的浏览器，包括从逆地理编码配置回退的密钥；请按华为平台支持的方式限制密钥使用范围。手机端地图同样需要在 AppGallery Connect 中开通地图服务并使用相应签名。
 
 在支持 HDR 的显示器上查看网页 HDR 照片时，可开启系统 HDR 和浏览器硬件加速，并在 Immich 账户的应用设置中选择显示原始照片。开启 `CUVA_TO_ISO_HDR` 后，定制服务端还可为支持的华为旧格式 HDR 照片提供转换后的原图。
 

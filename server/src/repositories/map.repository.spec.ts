@@ -54,3 +54,59 @@ describe('Petal Maps coordinate regions', () => {
     await expect(repository.getPetalMapRegion()).resolves.toBeDefined();
   });
 });
+
+describe('Petal Maps reverse geocoding key', () => {
+  let repository: MapRepository;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    repository = new MapRepository(
+      {} as ConfigRepository,
+      {} as SystemMetadataRepository,
+      { setContext: vi.fn(), debug: vi.fn(), log: vi.fn(), error: vi.fn() } as unknown as LoggingRepository,
+      {} as never,
+    );
+    fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ sites: [{ address: { country: 'US', adminArea: 'CA', city: 'SF' } }] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { web: 'web-key', geocode: undefined, expected: 'web-key' },
+    { web: undefined, geocode: 'geo-key', expected: 'geo-key' },
+    { web: 'web-key', geocode: 'geo-key', expected: 'geo-key' },
+    { web: 'web-key', geocode: ' , geo-key , ', expected: 'geo-key' },
+    { web: ' web-key ', geocode: ' , ', expected: 'web-key' },
+  ])('uses the expected key for web=$web and geocode=$geocode', async ({ web, geocode, expected }) => {
+    vi.stubEnv('PETALMAP_WEB_KEY', web);
+    vi.stubEnv('PETALMAP_GEOCODE_KEYS', geocode);
+
+    await repository.reverseGeocodeWithPetalmap({ latitude: 1, longitude: 2 });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${expected}` }) }),
+    );
+  });
+
+  it('continues to select from multiple reverse geocoding keys', async () => {
+    vi.stubEnv('PETALMAP_WEB_KEY', 'web-key');
+    vi.stubEnv('PETALMAP_GEOCODE_KEYS', 'first-key, second-key');
+    vi.spyOn(Math, 'random').mockReturnValue(0.75);
+
+    await repository.reverseGeocodeWithPetalmap({ latitude: 1, longitude: 2 });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer second-key' }) }),
+    );
+  });
+});

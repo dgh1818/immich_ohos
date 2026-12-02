@@ -42,7 +42,7 @@ These optional variables are passed to the server container through its `env_fil
 | `AMAP_GEOCODE_KEYS`     | Amap reverse-geocoding keys.                                                       |
 | `CUVA_TO_ISO_HDR`       | Set to `true` to convert supported Huawei CUVA HDR originals to ISO HDR.           |
 
-The web map switch is in the administrator's map settings and is off by default. To use one key for both features, enter the same key in `PETALMAP_WEB_KEY` and `PETALMAP_GEOCODE_KEYS`; it must have access to both Huawei services. Different keys can also be used, and neither variable falls back to the other.
+The web map switch is in the administrator's map settings and is off by default. With a server version that supports key fallback, each feature uses its own key when both variables are set. When only one is set, both features use that key, which must have access to both Huawei services. Version `v3.4.2-ohos-v0.0.10` and earlier require both variables to be set explicitly. If `PETALMAP_GEOCODE_KEYS` contains multiple keys, the web map uses the first non-empty key when falling back. The web map key, including a reverse-geocoding key used as a fallback, is visible to users with map access.
 
 ## General
 

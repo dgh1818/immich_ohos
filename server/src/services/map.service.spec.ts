@@ -19,6 +19,7 @@ describe(MapService.name, () => {
   describe('getPetalMapKey', () => {
     beforeEach(() => {
       vi.stubEnv('PETALMAP_WEB_KEY', 'test-key');
+      vi.stubEnv('PETALMAP_GEOCODE_KEYS', undefined);
       mocks.systemMetadata.get.mockResolvedValue({});
       mocks.map.getPetalMapRegion.mockResolvedValue('[]');
     });
@@ -38,17 +39,33 @@ describe(MapService.name, () => {
       await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ForbiddenException);
     });
 
-    it.each([undefined, '', '   '])('should return 503 for a missing or empty web key: %s', async (key) => {
+    it.each([undefined, '', '   '])('should return 503 when both keys are missing or empty: %s', async (key) => {
       mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
       vi.stubEnv('PETALMAP_WEB_KEY', key);
 
       await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ServiceUnavailableException);
     });
 
-    it('should not expose the reverse geocoding keys when the web key is missing', async () => {
+    it('should use the first non-empty reverse geocoding key when the web key is missing', async () => {
       mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
       vi.stubEnv('PETALMAP_WEB_KEY', undefined);
+      vi.stubEnv('PETALMAP_GEOCODE_KEYS', ' , server-key , other-key ');
+
+      await expect(sut.getPetalMapKey()).resolves.toEqual({ key: 'server-key', coordinateRegion: '[]' });
+    });
+
+    it('should prefer the web key when both keys are configured', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
+      vi.stubEnv('PETALMAP_WEB_KEY', 'web-key');
       vi.stubEnv('PETALMAP_GEOCODE_KEYS', 'server-key');
+
+      await expect(sut.getPetalMapKey()).resolves.toEqual({ key: 'web-key', coordinateRegion: '[]' });
+    });
+
+    it('should return 503 if the reverse geocoding list contains only empty keys', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ map: { webUsePetalMap: true } });
+      vi.stubEnv('PETALMAP_WEB_KEY', '');
+      vi.stubEnv('PETALMAP_GEOCODE_KEYS', ' , ');
 
       await expect(sut.getPetalMapKey()).rejects.toBeInstanceOf(ServiceUnavailableException);
     });

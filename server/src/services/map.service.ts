@@ -12,7 +12,11 @@ export class MapService extends BaseService {
       throw new ForbiddenException('Petal Maps is disabled');
     }
 
-    const key = process.env.PETALMAP_WEB_KEY?.trim();
+    const key =
+      process.env.PETALMAP_WEB_KEY?.trim() ||
+      process.env.PETALMAP_GEOCODE_KEYS?.split(',')
+        .map((value) => value.trim())
+        .find(Boolean);
     if (!key) {
       throw new ServiceUnavailableException('Petal Maps key is not configured');
     }

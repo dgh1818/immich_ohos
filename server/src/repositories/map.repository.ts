@@ -162,9 +162,11 @@ export class MapRepository {
   async reverseGeocodeWithPetalmap(point: GeoPoint): Promise<ReverseGeocodeResult> {
     this.logger.debug(`Request: ${point.latitude},${point.longitude}`);
 
-    // read key list from env,AMAP_GEOCODE_KEYS, then random select one key
-    const keys = process.env.PETALMAP_GEOCODE_KEYS?.split(',') ?? [];
-    const key = keys[Math.floor(Math.random() * keys.length)];
+    const keys =
+      process.env.PETALMAP_GEOCODE_KEYS?.split(',')
+        .map((value) => value.trim())
+        .filter(Boolean) ?? [];
+    const key = keys[Math.floor(Math.random() * keys.length)] ?? process.env.PETALMAP_WEB_KEY?.trim();
     const url = `https://siteapi.cloud.huawei.com/mapApi/v1/siteService/reverseGeocode`;
 
     const headers = {
