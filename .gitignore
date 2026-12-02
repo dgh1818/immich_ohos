@@ -29,9 +29,13 @@ device-test/
 /mobile/rs_*.txt
 /mobile/crop_band.ps1
 /mobile/measure_band.ps1
-/mobile/t[0-9]*.jpeg
-/mobile/t*_band.png
-/mobile/vp_crop.jpeg
+/mobile/*_log.txt
+/mobile/*_hilog*.txt
+/mobile/fling_metrics.txt
+/mobile/user_scroll_raw.txt
+/mobile/*.jpg
+/mobile/*.jpeg
+/mobile/*.png
 /mobile/ohos/.cache/
 /mobile/ohos/entry/libs/arm64-v8a/libsqlite3.so
 
