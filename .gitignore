@@ -19,6 +19,21 @@ mobile/libisar.dylib
 mobile/ios/build
 
 device-test/
+/.codex-attachments/
+/.codex-migration-audit-*/
+/.codex-petal-webtest-*/
+/.hvigor/
+/build_*.log
+/mobile/client_tree*.txt
+/mobile/node_dump.txt
+/mobile/rs_*.txt
+/mobile/crop_band.ps1
+/mobile/measure_band.ps1
+/mobile/t[0-9]*.jpeg
+/mobile/t*_band.png
+/mobile/vp_crop.jpeg
+/mobile/ohos/.cache/
+/mobile/ohos/entry/libs/arm64-v8a/libsqlite3.so
 
 # 测试截图/临时图片不入库:根目录图片全部忽略(design/ 等子目录不受影响)
 # 调试证据统一放 device-test/(本目录已整体忽略)
