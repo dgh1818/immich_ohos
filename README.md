@@ -94,6 +94,8 @@
 
 ## 服务端配置
 
+如需 AI 协助操作，可使用[浏览器配置 Petal Maps 的 Skill](.agents/skills/immich-ohos-petal-map/SKILL.md)，或在切换官方服务端遇到已知旧迁移问题时使用[数据库迁移修复 Skill](.agents/skills/immich-ohos-migration-repair/SKILL.md)。
+
 使用仓库中的 [Compose 模板](docker/docker-compose.yml)和[环境变量示例](docker/example.env)，并让服务端镜像与官方机器学习镜像的上游版本对应。例如当前模板分别使用 `v3.4.2-ohos-v0.0.10` 和官方 `v3.4.2`；更新时请同时核对两个版本。
 
 在与 Compose 文件配套、提供给 `immich-server` 的 `.env` 中按需设置：
