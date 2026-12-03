@@ -4,7 +4,7 @@ use std::process::Command;
 // rs-vips names the libraries to link but not where they are.
 fn main() {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
-    if env::var_os("CARGO_FEATURE_IMAGE").is_none() {
+    if env::var_os("CARGO_FEATURE_SERVER").is_none() {
         return;
     }
     let output = Command::new("pkg-config")

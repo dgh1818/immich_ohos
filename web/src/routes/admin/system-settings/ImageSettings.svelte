@@ -48,6 +48,20 @@
             }}
           />
 
+          <SettingSwitch
+            title={$t('admin.image_hdr_thumbnails')}
+            subtitle={$t('admin.image_hdr_thumbnails_description')}
+            checked={configToEdit.image.thumbnail.format !== ImageFormat.Webp}
+            onToggle={(isChecked) => {
+              configToEdit.image.thumbnail.format = isChecked ? ImageFormat.Jpeg : ImageFormat.Webp;
+              if (!isChecked) {
+                configToEdit.image.thumbnail.progressive = false;
+              }
+            }}
+            isEdited={configToEdit.image.thumbnail.format !== config.image.thumbnail.format}
+            {disabled}
+          />
+
           <SettingSelect
             label={$t('admin.image_resolution')}
             desc={$t('admin.image_resolution_description')}

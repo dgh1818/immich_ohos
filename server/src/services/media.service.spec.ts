@@ -349,7 +349,7 @@ describe(MediaService.name, () => {
         entityId: asset.id,
         pathType: AssetFileType.Thumbnail,
         oldPath: asset.files[2].path,
-        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail.webp`,
+        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail.jpeg`,
       });
       expect(mocks.move.create).toHaveBeenCalledTimes(3);
     });
@@ -369,34 +369,7 @@ describe(MediaService.name, () => {
       mocks.media.getImageMetadata.mockResolvedValue({ width: 100, height: 100 });
     });
 
-    it.each([
-      { kind: 'opaque HDR', isHdr: true, isTransparent: false, format: ImageFormat.Jpeg },
-      { kind: 'opaque SDR', isHdr: false, isTransparent: false, format: ImageFormat.Webp },
-      { kind: 'transparent HDR', isHdr: true, isTransparent: true, format: ImageFormat.Webp },
-    ])('should generate $format previews and thumbnails for $kind', async ({ isHdr, isTransparent, format }) => {
-      const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'Other' }).build();
-      const bitmap = stubBitmap({ width: 100, height: 100, isHdr, isTransparent });
-      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
-      mocks.media.decodeImage.mockResolvedValue(bitmap);
-      mocks.systemMetadata.get.mockResolvedValue({
-        image: { preview: { format: ImageFormat.Webp }, thumbnail: { format: ImageFormat.Webp } },
-      });
-
-      await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.media.generateThumbnail).toHaveBeenCalledTimes(2);
-      const extension = format === ImageFormat.Jpeg ? 'jpeg' : 'webp';
-      for (const type of ['preview', 'thumbnail']) {
-        expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
-          bitmap,
-          expect.objectContaining({ format }),
-          expect.stringMatching(new RegExp(`_${type}\\.${extension}$`)),
-        );
-      }
-      expect(mocks.storage.readFile).not.toHaveBeenCalled();
-    });
-
-    it.each(['unrecognized JPEG structure', 'source read error'])(
+    it.each(['unrecognized JPEG structure', 'unmarked APP5 pair', 'source read error'])(
       'should use the original SDR bitmap after a CUVA fallback (%s)',
       async (reason) => {
         vi.stubEnv('CUVA_TO_ISO_HDR', 'true');
@@ -407,6 +380,12 @@ describe(MediaService.name, () => {
           mocks.media.decodeImage.mockResolvedValue(bitmap);
           if (reason === 'source read error') {
             mocks.storage.readFile.mockRejectedValueOnce(new Error('Could not read source'));
+          } else if (reason === 'unmarked APP5 pair') {
+            mocks.storage.readFile.mockResolvedValueOnce(
+              Buffer.from([
+                0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9, 0xff, 0xd8, 0xff, 0xe5, 0, 2, 0xff, 0xda, 0, 2, 0xff, 0xd9,
+              ]),
+            );
           } else {
             mocks.storage.readFile.mockResolvedValueOnce(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
           }
@@ -704,45 +683,50 @@ describe(MediaService.name, () => {
       ['DJI SDR', 'DJI_001.MP4', ColorTransfer.Bt709, ToneMapping.Hable, false],
       ['DJI HLG with mapping disabled', 'DJI_001.MP4', ColorTransfer.AribStdB67, ToneMapping.Disabled, false],
       ['DJI HLG with Reinhard selected', 'DJI_001.MP4', ColorTransfer.AribStdB67, ToneMapping.Reinhard, false],
-    ])('selects the thumbnail tone mapper for %s', async (_label, originalFileName, transfer, configured, useMobius) => {
-      const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext', originalFileName })
-        .exif()
-        .build();
-      mocks.systemMetadata.get.mockResolvedValue({ ffmpeg: { tonemap: configured } });
-      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
-        ...getForGenerateThumbnail(asset),
-        ...probeStub.videoStreamHDR,
-        videoStream: { ...probeStub.videoStreamHDR.videoStream!, colorTransfer: transfer },
-      });
+    ])(
+      'selects the thumbnail tone mapper for %s',
+      async (_label, originalFileName, transfer, configured, useMobius) => {
+        const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext', originalFileName })
+          .exif()
+          .build();
+        mocks.systemMetadata.get.mockResolvedValue({ ffmpeg: { tonemap: configured } });
+        mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+          ...getForGenerateThumbnail(asset),
+          ...probeStub.videoStreamHDR,
+          videoStream: { ...probeStub.videoStreamHDR.videoStream!, colorTransfer: transfer },
+        });
 
-      const frame = Buffer.from('a frame');
-      const dispose = vi.fn();
-      const bitmap = stubBitmap({ width: 100, height: 100, [Symbol.dispose]: dispose });
-      mocks.media.getVideoFrame.mockResolvedValue(frame);
-      mocks.media.decodeImage.mockResolvedValue(bitmap);
+        const frame = Buffer.from('a frame');
+        const dispose = vi.fn();
+        const bitmap = stubBitmap({ width: 100, height: 100, [Symbol.dispose]: dispose });
+        mocks.media.getVideoFrame.mockResolvedValue(frame);
+        mocks.media.decodeImage.mockResolvedValue(bitmap);
 
-      await sut.handleGenerateThumbnails({ id: asset.id });
+        await sut.handleGenerateThumbnails({ id: asset.id });
 
-      expect(mocks.media.getVideoFrame).toHaveBeenCalledExactlyOnceWith(asset.originalPath, expect.anything());
-      const [, command] = mocks.media.getVideoFrame.mock.calls[0];
-      const filterIndex = command.outputOptions.indexOf('-vf');
-      expect(filterIndex).toBeGreaterThanOrEqual(0);
-      const filters = command.outputOptions[filterIndex + 1];
-      expect(command.outputOptions).toEqual(expect.arrayContaining(['-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe']));
-      if (useMobius) {
-        expect(filters).toContain('tonemap=mobius');
-      } else {
-        expect(filters).toBe('scale=flags=accurate_rnd+full_chroma_int:out_range=pc,format=rgb48be');
-      }
-      expect(mocks.media.decodeImage).toHaveBeenCalledWith(frame, {
-        profile: Colorspace.P3,
-        strict: true,
-        size: 1440,
-      });
-      expect(mocks.media.generateThumbnail).toHaveBeenCalledTimes(2);
-      expect(mocks.media.generateThumbhash).toHaveBeenCalledWith(bitmap, {});
-      expect(dispose).toHaveBeenCalledOnce();
-    });
+        expect(mocks.media.getVideoFrame).toHaveBeenCalledExactlyOnceWith(asset.originalPath, expect.anything());
+        const [, command] = mocks.media.getVideoFrame.mock.calls[0];
+        const filterIndex = command.outputOptions.indexOf('-vf');
+        expect(filterIndex).toBeGreaterThanOrEqual(0);
+        const filters = command.outputOptions[filterIndex + 1];
+        expect(command.outputOptions).toEqual(
+          expect.arrayContaining(['-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe']),
+        );
+        if (useMobius) {
+          expect(filters).toContain('tonemap=mobius');
+        } else {
+          expect(filters).toBe('scale=flags=accurate_rnd+full_chroma_int:out_range=pc,format=rgb48be');
+        }
+        expect(mocks.media.decodeImage).toHaveBeenCalledWith(frame, {
+          profile: Colorspace.P3,
+          strict: true,
+          size: 1440,
+        });
+        expect(mocks.media.generateThumbnail).toHaveBeenCalledTimes(2);
+        expect(mocks.media.generateThumbhash).toHaveBeenCalledWith(bitmap, {});
+        expect(dispose).toHaveBeenCalledOnce();
+      },
+    );
 
     it('should apply dolby vision reshaping when the base layer does not stand alone', async () => {
       const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext' }).exif().build();

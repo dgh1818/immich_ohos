@@ -300,7 +300,7 @@ export class MediaService extends BaseService {
     if (isLegacyCandidate && !bitmap?.isHdr) {
       try {
         const source = await this.storageRepository.readFile(asset.originalPath);
-        const legacy = extractLegacyGainmap(source);
+        const legacy = source.includes('_cuva') ? extractLegacyGainmap(source) : null;
         if (legacy) {
           const converted = encodeIsoGainmapJpeg(legacy.sdrImage, legacy.gainmapImage, source);
           const candidate = await this.mediaRepository.decodeImage(converted, decodeOptions);
@@ -334,14 +334,10 @@ export class MediaService extends BaseService {
     using bitmap = original.bitmap;
     const { generateFullsize, convertFullsize, extracted, isTransparent } = original;
 
-    const previewFormat = bitmap.isHdr && !isTransparent && image.preview.format === ImageFormat.Webp
-      ? ImageFormat.Jpeg
-      : image.preview.format;
+    const previewFormat = image.preview.format;
     this.warnOnTransparencyLoss(isTransparent, previewFormat, asset.id);
 
-    const thumbnailFormat = bitmap.isHdr && !isTransparent && image.thumbnail.format === ImageFormat.Webp
-      ? ImageFormat.Jpeg
-      : image.thumbnail.format;
+    const thumbnailFormat = image.thumbnail.format;
     this.warnOnTransparencyLoss(isTransparent, thumbnailFormat, asset.id);
 
     const previewFile = this.getImageFile(asset, {
