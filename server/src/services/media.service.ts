@@ -32,6 +32,7 @@ import { EmbeddedImage } from 'src/repositories/media.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import type {
   AudioStreamInfo,
+  Bitmap,
   GenerateThumbnailOptions,
   ImageDimensions,
   JobItem,
@@ -43,6 +44,7 @@ import type {
 import { getAssetFile, getDimensions } from 'src/utils/asset.util.js';
 import { tokenizeForSearch } from 'src/utils/database.js';
 import { checkFaceVisibility, checkOcrVisibility } from 'src/utils/editor.js';
+import { encodeIsoGainmapJpeg, extractLegacyGainmap } from 'src/utils/hdr-gainmap.js';
 import { BaseConfig, ThumbnailConfig } from 'src/utils/media.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, clamp } from 'src/utils/misc.js';
@@ -272,14 +274,50 @@ export class MediaService extends BaseService {
     const isConvertFullsize =
       isGenerateFullsize && (!extracted || !mimeTypes.isWebSupportedImage(` .${extracted.format}`));
 
-    const bitmap = await this.mediaRepository.decodeImage(extracted ? extracted.buffer : asset.originalPath, {
+    const decodeOptions = {
       profile: this.isSRGB(asset.exifInfo) ? Colorspace.Srgb : image.colorspace,
       strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
       size: isConvertFullsize ? undefined : image.preview.size,
       // only specify orientation to extracted images which don't have EXIF orientation data
       // or it can double rotate the image
       orientation: extracted && asset.exifInfo.orientation ? Number(asset.exifInfo.orientation) : undefined,
-    });
+    };
+    const isLegacyCandidate =
+      process.env.CUVA_TO_ISO_HDR === 'true' &&
+      !extracted &&
+      (asset.exifInfo.make ?? '').trim().toUpperCase() === 'HUAWEI' &&
+      mimeTypes.lookup(asset.originalPath) === 'image/jpeg';
+    let bitmap: Bitmap | undefined;
+    let decodeError: unknown;
+    try {
+      bitmap = await this.mediaRepository.decodeImage(extracted ? extracted.buffer : asset.originalPath, decodeOptions);
+    } catch (error) {
+      if (!isLegacyCandidate) {
+        throw error;
+      }
+      decodeError = error;
+    }
+    if (isLegacyCandidate && !bitmap?.isHdr) {
+      try {
+        const source = await this.storageRepository.readFile(asset.originalPath);
+        const legacy = extractLegacyGainmap(source);
+        if (legacy) {
+          const converted = encodeIsoGainmapJpeg(legacy.sdrImage, legacy.gainmapImage, source);
+          const candidate = await this.mediaRepository.decodeImage(converted, decodeOptions);
+          if (candidate.isHdr) {
+            bitmap?.[Symbol.dispose]();
+            bitmap = candidate;
+          } else {
+            candidate[Symbol.dispose]();
+          }
+        }
+      } catch (error) {
+        this.logger.warn(`Could not process legacy HDR for ${asset.id}: ${error}`);
+      }
+    }
+    if (!bitmap) {
+      throw decodeError;
+    }
 
     return {
       extracted,
@@ -296,10 +334,14 @@ export class MediaService extends BaseService {
     using bitmap = original.bitmap;
     const { generateFullsize, convertFullsize, extracted, isTransparent } = original;
 
-    const previewFormat = image.preview.format;
+    const previewFormat = bitmap.isHdr && !isTransparent && image.preview.format === ImageFormat.Webp
+      ? ImageFormat.Jpeg
+      : image.preview.format;
     this.warnOnTransparencyLoss(isTransparent, previewFormat, asset.id);
 
-    const thumbnailFormat = image.thumbnail.format;
+    const thumbnailFormat = bitmap.isHdr && !isTransparent && image.thumbnail.format === ImageFormat.Webp
+      ? ImageFormat.Jpeg
+      : image.thumbnail.format;
     this.warnOnTransparencyLoss(isTransparent, thumbnailFormat, asset.id);
 
     const previewFile = this.getImageFile(asset, {

@@ -369,6 +369,69 @@ describe(MediaService.name, () => {
       mocks.media.getImageMetadata.mockResolvedValue({ width: 100, height: 100 });
     });
 
+    it.each([
+      { kind: 'opaque HDR', isHdr: true, isTransparent: false, format: ImageFormat.Jpeg },
+      { kind: 'opaque SDR', isHdr: false, isTransparent: false, format: ImageFormat.Webp },
+      { kind: 'transparent HDR', isHdr: true, isTransparent: true, format: ImageFormat.Webp },
+    ])('should generate $format previews and thumbnails for $kind', async ({ isHdr, isTransparent, format }) => {
+      const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'Other' }).build();
+      const bitmap = stubBitmap({ width: 100, height: 100, isHdr, isTransparent });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
+      mocks.media.decodeImage.mockResolvedValue(bitmap);
+      mocks.systemMetadata.get.mockResolvedValue({
+        image: { preview: { format: ImageFormat.Webp }, thumbnail: { format: ImageFormat.Webp } },
+      });
+
+      await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.media.generateThumbnail).toHaveBeenCalledTimes(2);
+      const extension = format === ImageFormat.Jpeg ? 'jpeg' : 'webp';
+      for (const type of ['preview', 'thumbnail']) {
+        expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
+          bitmap,
+          expect.objectContaining({ format }),
+          expect.stringMatching(new RegExp(`_${type}\\.${extension}$`)),
+        );
+      }
+      expect(mocks.storage.readFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['unrecognized JPEG structure', 'source read error'])(
+      'should use the original SDR bitmap after a CUVA fallback (%s)',
+      async (reason) => {
+        vi.stubEnv('CUVA_TO_ISO_HDR', 'true');
+        try {
+          const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'HUAWEI' }).build();
+          const bitmap = stubBitmap({ width: 100, height: 100, isHdr: false });
+          mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
+          mocks.media.decodeImage.mockResolvedValue(bitmap);
+          if (reason === 'source read error') {
+            mocks.storage.readFile.mockRejectedValueOnce(new Error('Could not read source'));
+          } else {
+            mocks.storage.readFile.mockResolvedValueOnce(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+          }
+
+          await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+
+          expect(mocks.storage.readFile).toHaveBeenCalledExactlyOnceWith(asset.originalPath);
+          expect(mocks.media.decodeImage).toHaveBeenCalledExactlyOnceWith(asset.originalPath, expect.any(Object));
+          expect(mocks.media.generateThumbnail).toHaveBeenCalledTimes(2);
+          expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
+            bitmap,
+            expect.objectContaining({ format: ImageFormat.Webp }),
+            expect.stringMatching(/_thumbnail\.webp$/),
+          );
+          expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
+            bitmap,
+            expect.objectContaining({ format: ImageFormat.Jpeg }),
+            expect.stringMatching(/_preview\.jpeg$/),
+          );
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
     it('should skip thumbnail generation if asset not found', async () => {
       mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(void 0);
       await sut.handleGenerateThumbnails({ id: 'non-existent' });

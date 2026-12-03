@@ -83,6 +83,11 @@ impl Bitmap {
         Ok(self.open()?.has_alpha())
     }
 
+    #[napi(getter)]
+    pub fn is_hdr(&self) -> Result<bool> {
+        Ok(self.open()?.has_hdr())
+    }
+
     #[napi(ts_return_type = "Promise<void>")]
     pub fn save(
         &self,

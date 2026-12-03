@@ -159,6 +159,10 @@ impl Bitmap {
         self.linear.image().hasalpha()
     }
 
+    pub fn has_hdr(&self) -> bool {
+        matches!(self.colour, Colour::Pq) || self.restored.is_some()
+    }
+
     fn output(&self, transform: &Transform, hdr: Option<Hdr>) -> Result<Image> {
         let pq = |linear: &Linear| Colour::Pq.encode(&transform.apply(linear)?);
         let image = match (self.colour, &self.restored, hdr) {
