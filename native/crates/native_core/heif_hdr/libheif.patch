@@ -1,0 +1,49 @@
+--- a/libheif/context.cc
++++ b/libheif/context.cc
+@@ -857,20 +857,37 @@
+-          baseItem->set_gain_map(gainmapItem);
+-
+-          baseItem->add_metadata(metadata);  // gain map metadata
+-
+           auto ipma = m_heif_file->get_ipma_box();
+           auto ipco = m_heif_file->get_ipco_box();
++          if (!ipma || !ipco) {
++            continue;
++          }
+           auto derived_image_colr = ipco->get_property_for_item_ID(id, ipma, fourcc("colr"));
+           auto colr = std::dynamic_pointer_cast<Box_colr>(derived_image_colr);
++          if (!colr) {
++            continue;
++          }
+           auto nclx =
+               std::dynamic_pointer_cast<const color_profile_nclx>(colr->get_color_profile());
+-          if (nclx) {
+-            baseItem->set_derived_img_color_profile(nclx);
++          const auto& base_nclx = baseItem->get_color_profile_nclx();
++          auto supported_primaries = [](uint16_t primaries) {
++            return primaries == 1 || primaries == 9 || primaries == 12;
++          };
++          if (!nclx || !supported_primaries(nclx->get_colour_primaries()) ||
++              (nclx->get_transfer_characteristics() != 16 && nclx->get_transfer_characteristics() != 18) ||
++              (!baseItem->get_color_profile_icc() &&
++               (!base_nclx || !supported_primaries(base_nclx->get_colour_primaries()) ||
++                base_nclx->get_transfer_characteristics() != 13))) {
++            continue;
+           }
+-          auto raw = std::dynamic_pointer_cast<const color_profile_raw>(colr->get_color_profile());
+-          if (raw) {
+-            baseItem->set_derived_img_color_profile(raw);
++          auto transformed = [&](heif_item_id item) {
++            return ipco->get_property_for_item_ID(item, ipma, fourcc("irot")) ||
++                   ipco->get_property_for_item_ID(item, ipma, fourcc("imir")) ||
++                   ipco->get_property_for_item_ID(item, ipma, fourcc("clap"));
++          };
++          if (transformed(id) || transformed(baseItem->get_id()) || transformed(gainmapItem->get_id())) {
++            continue;
+           }
++          baseItem->set_gain_map(gainmapItem);
++          baseItem->add_metadata(metadata);
++          baseItem->set_derived_img_color_profile(nclx);
+         }
+       }
+ #endif

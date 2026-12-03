@@ -129,6 +129,53 @@ export function extractLegacyGainmap(data: Buffer): LegacyGainmapExtraction | nu
   return { type: offsets.type, sdrImage, gainmapImage: gainmapData };
 }
 
+export function extractCuvaGainmap(data: Buffer): LegacyGainmapExtraction | null {
+  const primary = findCuvaApp5(data, 0);
+  if (!primary || primary.payload.length < 20 || primary.payload[11] <= 1) {
+    return null;
+  }
+  const offset =
+    primary.payload[12] === 1
+      ? primary.payload.readUInt32BE(16)
+      : primary.payload[12] === 2 && primary.payload.length >= 24
+        ? primary.payload.readUInt32BE(20) + primary.appSize
+        : -1;
+  const firstEnd = findTopLevelJpegEnd(data, 0);
+  const secondary = findCuvaApp5(data, offset);
+  const secondEnd = findTopLevelJpegEnd(data, offset);
+  if (firstEnd < 0 || offset <= firstEnd || !secondary || secondary.payload.length < 50 || secondEnd < offset) {
+    return null;
+  }
+  return {
+    type: 'cuva',
+    sdrImage: data.subarray(0, firstEnd + 1),
+    gainmapImage: data.subarray(offset, secondEnd + 1),
+  };
+}
+
+function findCuvaApp5(data: Buffer, start: number): { payload: Buffer; appSize: number } | null {
+  if (start < 0 || data[start] !== 0xff || data[start + 1] !== SOI) {
+    return null;
+  }
+  let position = start + 2;
+  let appSize = 2;
+  let payload: Buffer | undefined;
+  while (position + 1 < data.length && data[position] === 0xff) {
+    while (data[position] === 0xff) position++;
+    const marker = data[position++];
+    if (marker === SOS || marker === EOI) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (position + 2 > data.length) return null;
+    const length = data.readUInt16BE(position);
+    if (length < 2 || position + length > data.length) return null;
+    if (marker >= 0xe0 && marker <= 0xef) appSize += length + 2;
+    const segment = data.subarray(position + 2, position + length);
+    if (marker === 0xe5 && segment.toString('ascii', 0, 6) === 'ITUT35') payload = segment;
+    position += length;
+  }
+  return payload ? { payload, appSize } : null;
+}
+
 export function encodeIsoGainmapJpeg(sdrImage: Buffer, gainmapImage: Buffer, metadataSource?: Buffer): Buffer {
   const metadata = resolveGainmapMetadata(metadataSource ?? sdrImage);
   const xmpSecondary = generateXmpForSecondaryImage(metadata);
@@ -218,26 +265,14 @@ function findTopLevelJpegEnd(data: Buffer, start: number): number {
     if (marker === EOI) {
       return pos - 1;
     }
-    if (marker === SOS) {
-      if (pos + 1 >= data.length) {
-        return -1;
-      }
-      const length = (data[pos] << 8) | data[pos + 1];
-      if (length < 2) {
-        return -1;
-      }
-      pos += length;
-      const eoiIndex = data.indexOf(Buffer.from([0xff, 0xd9]), pos);
-      return eoiIndex === -1 ? -1 : eoiIndex + 1;
-    }
-    if (marker === SOI || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+    if (marker === 0x00 || marker === SOI || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue;
     }
     if (pos + 1 >= data.length) {
       return -1;
     }
     const length = (data[pos] << 8) | data[pos + 1];
-    if (length < 2) {
+    if (length < 2 || pos + length > data.length) {
       return -1;
     }
     pos += length;
@@ -416,18 +451,26 @@ function parseGainmapMetadata(data: Buffer): GainmapMetadata {
   if (tryParseFloatAttributeList(data, `${GAINMAP_PREFIX}:OffsetHDR`, metadata.offsetHdr)) found = true;
   else if (tryParseFloatAttributeList(data, 'OffsetHDR', metadata.offsetHdr)) found = true;
 
-  if (tryParseFloatAttributeValue(data, `${GAINMAP_PREFIX}:HDRCapacityMin`, (value) => (metadata.hdrCapacityMin = value)))
+  if (
+    tryParseFloatAttributeValue(data, `${GAINMAP_PREFIX}:HDRCapacityMin`, (value) => (metadata.hdrCapacityMin = value))
+  )
     found = true;
   else if (tryParseFloatAttributeValue(data, 'HDRCapacityMin', (value) => (metadata.hdrCapacityMin = value)))
     found = true;
 
-  if (tryParseFloatAttributeValue(data, `${GAINMAP_PREFIX}:HDRCapacityMax`, (value) => (metadata.hdrCapacityMax = value)))
+  if (
+    tryParseFloatAttributeValue(data, `${GAINMAP_PREFIX}:HDRCapacityMax`, (value) => (metadata.hdrCapacityMax = value))
+  )
     found = true;
   else if (tryParseFloatAttributeValue(data, 'HDRCapacityMax', (value) => (metadata.hdrCapacityMax = value)))
     found = true;
 
   if (
-    tryParseBoolAttributeValue(data, `${GAINMAP_PREFIX}:BaseRenditionIsHDR`, (value) => (metadata.baseRenditionIsHdr = value))
+    tryParseBoolAttributeValue(
+      data,
+      `${GAINMAP_PREFIX}:BaseRenditionIsHDR`,
+      (value) => (metadata.baseRenditionIsHdr = value),
+    )
   ) {
     found = true;
   } else if (tryParseBoolAttributeValue(data, 'BaseRenditionIsHDR', (value) => (metadata.baseRenditionIsHdr = value))) {
@@ -743,8 +786,7 @@ function encodeGainmapMetadata(metadata: GainmapMetadataFraction): Buffer {
   }
 
   const denom = metadata.baseHdrHeadroomD;
-  let useCommonDenominator =
-    metadata.baseHdrHeadroomD === denom && metadata.alternateHdrHeadroomD === denom;
+  let useCommonDenominator = metadata.baseHdrHeadroomD === denom && metadata.alternateHdrHeadroomD === denom;
   for (let c = 0; c < channelCount; c++) {
     if (
       metadata.gainMapMinD[c] !== denom ||

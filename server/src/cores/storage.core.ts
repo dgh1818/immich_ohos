@@ -1,4 +1,5 @@
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { validate as isUuid, v5 as uuidV5 } from 'uuid';
 import { StorageAsset } from 'src/database.js';
 import {
   AssetFileType,
@@ -46,7 +47,12 @@ export type HlsSessionFolder = { ownerId: string; sessionId: string };
 
 export type HlsVariantFolder = { ownerId: string; sessionId: string; variantIndex: number };
 
-export type ImagePathOptions = { fileType: AssetFileType; format: ImageFormat | RawExtractedFormat; isEdited: boolean };
+export type ImagePathOptions = {
+  fileType: AssetFileType;
+  format: ImageFormat | RawExtractedFormat;
+  isEdited: boolean;
+  suffix?: string;
+};
 
 let instance: StorageCore | null;
 
@@ -124,11 +130,11 @@ export class StorageCore {
     return StorageCore.getNestedPath(StorageFolder.Thumbnails, person.ownerId, `${person.personGroupId}.jpeg`);
   }
 
-  static getImagePath(asset: ThumbnailPathEntity, { fileType, format, isEdited }: ImagePathOptions) {
+  static getImagePath(asset: ThumbnailPathEntity, { fileType, format, isEdited, suffix }: ImagePathOptions) {
     return StorageCore.getNestedPath(
       StorageFolder.Thumbnails,
       asset.ownerId,
-      `${asset.id}_${fileType}${isEdited ? '_edited' : ''}.${format}`,
+      `${asset.id}_${fileType}${isEdited ? '_edited' : ''}${suffix ? `_${suffix}` : ''}.${format}`,
     );
   }
 
@@ -164,15 +170,27 @@ export class StorageCore {
 
   async moveAssetImage(asset: StorageAsset, fileType: AssetFileType, format: ImageFormat) {
     const { id: entityId, files } = asset;
-    const oldFile = getAssetFile(files, fileType, { isEdited: false });
+    const oldPath = getAssetFile(files, fileType, { isEdited: false })?.path;
     const currentFormat = Object.values(ImageFormat).find(
-      (candidate) => oldFile && mimeTypes.lookup(oldFile.path) === mimeTypes.lookup(`image.${candidate}`),
+      (candidate) => oldPath && mimeTypes.lookup(oldPath) === mimeTypes.lookup(`image.${candidate}`),
     );
+    const options = { fileType, format: currentFormat ?? format, isEdited: false };
+    const canonicalPath = StorageCore.getImagePath(asset, options);
+    const prefix = `${asset.id}_${fileType}_`;
+    const stem = oldPath ? basename(oldPath, extname(oldPath)) : '';
+    const suffix = stem.startsWith(prefix) ? stem.slice(prefix.length) : undefined;
+    const newPath =
+      oldPath && oldPath !== canonicalPath
+        ? StorageCore.getImagePath(asset, {
+            ...options,
+            suffix: suffix && isUuid(suffix) ? suffix : uuidV5(oldPath, uuidV5.URL),
+          })
+        : canonicalPath;
     return this.moveFile({
       entityId,
       pathType: fileType,
-      oldPath: oldFile?.path || null,
-      newPath: StorageCore.getImagePath(asset, { fileType, format: currentFormat ?? format, isEdited: false }),
+      oldPath: oldPath || null,
+      newPath,
     });
   }
 
@@ -255,10 +273,21 @@ export class StorageCore {
         }
 
         const fileAtNewLocation = actualPath === move.newPath;
+        const completedVersionedImageMove =
+          !assetInfo &&
+          !resumeExistingTarget &&
+          !oldPathExists &&
+          move.oldPath === oldPath &&
+          move.newPath === newPath &&
+          (pathType === AssetFileType.FullSize ||
+            pathType === AssetFileType.Preview ||
+            pathType === AssetFileType.Thumbnail) &&
+          isUuid(basename(newPath, extname(newPath)).split('_').at(-1) ?? '');
         this.logger.log(`Found file at ${fileAtNewLocation ? 'new' : 'old'} location`);
 
         if (
           fileAtNewLocation &&
+          !completedVersionedImageMove &&
           !(await this.verifyNewPathContentsMatchesExpected(
             move.oldPath,
             move.newPath,

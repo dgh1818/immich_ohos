@@ -1,3 +1,5 @@
+ARG IMMICH_BUILD_HEIF_HDR=1
+
 FROM ghcr.io/immich-app/base-server-dev:202612011108@sha256:9035fda1d757dd24b2d98dd23e9d36e4b83989439708e87b2dd8dd81cb50bbc6 AS builder
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   CI=1 \
@@ -41,6 +43,7 @@ RUN mise --cd /usr/src/app/native install --locked
 FROM builder AS native
 
 ARG TARGETPLATFORM
+ARG IMMICH_BUILD_HEIF_HDR
 
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
@@ -56,6 +59,11 @@ COPY ./native ./native/
 RUN --mount=type=cache,id=pnpm,target=/buildcache/pnpm-store \
   --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
   --mount=type=cache,id=native-target-${TARGETPLATFORM},target=/usr/src/app/native/target \
+  mkdir -p /opt/immich-heif-hdr/lib && \
+  if [ "${IMMICH_BUILD_HEIF_HDR}" = "1" ]; then \
+    sh native/crates/native_core/heif_hdr/build.sh /opt/immich-heif-hdr && \
+    export IMMICH_HEIF_HDR_LIB_DIR=/opt/immich-heif-hdr/lib CARGO_BUILD_JOBS=2; \
+  fi && \
   pnpm --filter @immich/native-core build
 
 FROM plugin-sdk AS server
@@ -118,11 +126,14 @@ RUN --mount=type=cache,id=pnpm,target=/buildcache/pnpm-store \
 FROM ghcr.io/immich-app/base-server-prod:202612011108@sha256:2cd0d1e229803f5fd12f5242220486971518ec1f60a95d11a51be7a05c85e87a
 
 WORKDIR /usr/src/app
+ARG IMMICH_BUILD_HEIF_HDR
 ENV NODE_ENV=production \
+  IMMICH_HEIF_HDR=${IMMICH_BUILD_HEIF_HDR} \
   NVIDIA_DRIVER_CAPABILITIES=all \
   NVIDIA_VISIBLE_DEVICES=all
 
 COPY --from=server /output/server-pruned ./server
+COPY --from=native /opt/immich-heif-hdr/lib/ /opt/immich-heif-hdr/lib/
 COPY --from=web /usr/src/app/web/build /build/www
 COPY --from=cli /output/cli-pruned ./cli
 COPY --from=plugins /usr/src/app/packages/plugin-core/dist /build/plugins/immich-plugin-core/dist

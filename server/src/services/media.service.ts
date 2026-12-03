@@ -44,7 +44,7 @@ import type {
 import { getAssetFile, getDimensions } from 'src/utils/asset.util.js';
 import { tokenizeForSearch } from 'src/utils/database.js';
 import { checkFaceVisibility, checkOcrVisibility } from 'src/utils/editor.js';
-import { encodeIsoGainmapJpeg, extractLegacyGainmap } from 'src/utils/hdr-gainmap.js';
+import { extractCuvaGainmap } from 'src/utils/hdr-gainmap.js';
 import { BaseConfig, ThumbnailConfig } from 'src/utils/media.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, clamp } from 'src/utils/misc.js';
@@ -273,6 +273,11 @@ export class MediaService extends BaseService {
       useEdits;
     const isConvertFullsize =
       isGenerateFullsize && (!extracted || !mimeTypes.isWebSupportedImage(` .${extracted.format}`));
+    const heifGainMap =
+      process.env.IMMICH_HEIF_HDR === '1' &&
+      !extracted &&
+      ['image/heic', 'image/heif'].includes(mimeTypes.lookup(asset.originalPath)) &&
+      image.thumbnail.format !== ImageFormat.Webp;
 
     const decodeOptions = {
       profile: this.isSRGB(asset.exifInfo) ? Colorspace.Srgb : image.colorspace,
@@ -281,9 +286,10 @@ export class MediaService extends BaseService {
       // only specify orientation to extracted images which don't have EXIF orientation data
       // or it can double rotate the image
       orientation: extracted && asset.exifInfo.orientation ? Number(asset.exifInfo.orientation) : undefined,
+      ...(heifGainMap && { heifGainMap }),
     };
     const isLegacyCandidate =
-      process.env.CUVA_TO_ISO_HDR === 'true' &&
+      (process.env.CUVA_TO_ISO_HDR === 'true' || image.thumbnail.format !== ImageFormat.Webp) &&
       !extracted &&
       (asset.exifInfo.make ?? '').trim().toUpperCase() === 'HUAWEI' &&
       mimeTypes.lookup(asset.originalPath) === 'image/jpeg';
@@ -299,11 +305,17 @@ export class MediaService extends BaseService {
     }
     if (isLegacyCandidate && !bitmap?.isHdr) {
       try {
-        const source = await this.storageRepository.readFile(asset.originalPath);
-        const legacy = source.includes('_cuva') ? extractLegacyGainmap(source) : null;
+        const { size } = await this.storageRepository.stat(asset.originalPath);
+        const legacy =
+          size <= 64 * 1024 * 1024
+            ? extractCuvaGainmap(await this.storageRepository.readFile(asset.originalPath))
+            : null;
         if (legacy) {
-          const converted = encodeIsoGainmapJpeg(legacy.sdrImage, legacy.gainmapImage, source);
-          const candidate = await this.mediaRepository.decodeImage(converted, decodeOptions);
+          const candidate = await this.mediaRepository.decodeCuvaImage(
+            legacy.sdrImage,
+            legacy.gainmapImage,
+            decodeOptions,
+          );
           if (candidate.isHdr) {
             bitmap?.[Symbol.dispose]();
             bitmap = candidate;
@@ -938,7 +950,7 @@ export class MediaService extends BaseService {
     asset: ThumbnailPathEntity,
     options: ImagePathOptions & { isProgressive: boolean; isTransparent: boolean },
   ) {
-    const path = StorageCore.getImagePath(asset, options);
+    const path = StorageCore.getImagePath(asset, { ...options, suffix: this.cryptoRepository.randomUUID() });
     return {
       assetId: asset.id,
       type: options.fileType,

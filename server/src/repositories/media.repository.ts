@@ -1,4 +1,11 @@
-import { decodeImage, imageDimensions, type Decode, type Step, type Transform } from '@immich/native-core';
+import {
+  decodeCuvaImage,
+  decodeImage,
+  imageDimensions,
+  type Decode,
+  type Step,
+  type Transform,
+} from '@immich/native-core';
 import { Injectable } from '@nestjs/common';
 import { ExifDateTime, WriteTags, exiftool } from 'exiftool-vendored';
 import ffmpeg, { FfprobeData, FfprobeStream } from 'fluent-ffmpeg';
@@ -151,6 +158,11 @@ export class MediaRepository {
   async decodeImage(input: string | Buffer, options: Decode): Promise<Bitmap> {
     const bitmap = await decodeImage(input, options);
     // the pixels are outside the JS heap, so they are freed by scope rather than left to the garbage collector
+    return Object.assign(bitmap, { [Symbol.dispose]: () => bitmap.close() });
+  }
+
+  async decodeCuvaImage(base: Buffer, gainmap: Buffer, options: Decode): Promise<Bitmap> {
+    const bitmap = await decodeCuvaImage(base, gainmap, options);
     return Object.assign(bitmap, { [Symbol.dispose]: () => bitmap.close() });
   }
 

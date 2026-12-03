@@ -1,4 +1,7 @@
 import { ShallowDehydrateObject } from 'kysely';
+import { extname, join } from 'node:path';
+import { v5 as uuidV5 } from 'uuid';
+import { StorageCore } from 'src/cores/storage.core.js';
 import { Exif } from 'src/database.js';
 import { SystemConfig } from 'src/dtos/config.dto.js';
 import { AssetEditAction } from 'src/dtos/editing.dto.js';
@@ -23,14 +26,17 @@ import {
   VideoCodec,
 } from 'src/enum.js';
 import { MediaService } from 'src/services/media.service.js';
+import { StorageService } from 'src/services/storage.service.js';
 import type { AudioStreamInfo, Bitmap, JobCounts, VideoFormat, VideoStreamInfo } from 'src/types.js';
+import { clearConfigCache } from 'src/utils/config.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
+import { AssetFileFactory } from 'test/factories/asset-file.factory.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { PersonFactory } from 'test/factories/person.factory.js';
 import { probeStub } from 'test/fixtures/media.stub.js';
 import { personThumbnailStub } from 'test/fixtures/person.stub.js';
 import { systemConfigStub } from 'test/fixtures/system-config.stub.js';
-import { getForGenerateThumbnail } from 'test/mappers.js';
+import { getDehydrated, getForGenerateThumbnail } from 'test/mappers.js';
 import { factory, newUuid } from 'test/small.factory.js';
 import { ServiceMocks, makeStream, newTestService } from 'test/utils.js';
 
@@ -337,21 +343,94 @@ describe(MediaService.name, () => {
         entityId: asset.id,
         pathType: AssetFileType.FullSize,
         oldPath: asset.files[0].path,
-        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_fullsize.jpeg`,
+        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_fullsize_${uuidV5(asset.files[0].path, uuidV5.URL)}.jpeg`,
       });
       expect(mocks.move.create).toHaveBeenCalledWith({
         entityId: asset.id,
         pathType: AssetFileType.Preview,
         oldPath: asset.files[1].path,
-        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_preview.jpeg`,
+        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_preview_${uuidV5(asset.files[1].path, uuidV5.URL)}.jpeg`,
       });
       expect(mocks.move.create).toHaveBeenCalledWith({
         entityId: asset.id,
         pathType: AssetFileType.Thumbnail,
         oldPath: asset.files[2].path,
-        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail.jpeg`,
+        newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail_${uuidV5(asset.files[2].path, uuidV5.URL)}.jpeg`,
       });
       expect(mocks.move.create).toHaveBeenCalledTimes(3);
+    });
+
+    it('should recover a migrated legacy thumbnail after rename and survive a queued delete of the fixed path', async () => {
+      const id = newUuid();
+      const oldPath = `/old/${id}_thumbnail.webp`;
+      const asset = AssetFactory.from({ id }).file({ type: AssetFileType.Thumbnail, path: oldPath }).build();
+      const directory = join('/data/thumbs', asset.ownerId, id.slice(0, 2), id.slice(2, 4));
+      const fixedPath = join(directory, `${id}_thumbnail.webp`);
+      const newPath = join(directory, `${id}_thumbnail_${uuidV5(oldPath, uuidV5.URL)}.webp`);
+      const move = { id: newUuid(), entityId: id, pathType: AssetFileType.Thumbnail, oldPath, newPath };
+      const paths = new Set([oldPath, fixedPath]);
+      mocks.assetJob.getForMigrationJob.mockResolvedValue(asset);
+      mocks.move.getByEntity.mockResolvedValueOnce(undefined).mockResolvedValueOnce(move);
+      mocks.move.create.mockResolvedValue(move);
+      mocks.move.update.mockResolvedValue({ ...move, oldPath: newPath });
+      mocks.storage.checkFileExists.mockImplementation(async (path) => paths.has(path));
+      mocks.storage.rename.mockImplementation(async (from, to) => {
+        expect(paths.delete(from)).toBe(true);
+        paths.add(to);
+      });
+      mocks.asset.upsertFile.mockRejectedValueOnce(new Error('publication interrupted'));
+
+      await expect(sut.handleAssetMigration({ id })).rejects.toThrow('publication interrupted');
+      expect(mocks.move.delete).not.toHaveBeenCalled();
+      expect(paths.has(oldPath)).toBe(false);
+      expect(paths.has(newPath)).toBe(true);
+
+      const { sut: storage, mocks: storageMocks } = newTestService(StorageService);
+      storageMocks.storage.unlink.mockImplementation(async (path) => {
+        paths.delete(path);
+      });
+      await storage.handleDeleteFiles({ files: [fixedPath] });
+
+      await expect(sut.handleAssetMigration({ id })).resolves.toBe(JobStatus.Success);
+      expect(mocks.move.create).toHaveBeenCalledTimes(1);
+      expect(mocks.storage.rename).toHaveBeenCalledExactlyOnceWith(oldPath, newPath);
+      expect(mocks.asset.upsertFile).toHaveBeenLastCalledWith({
+        assetId: id,
+        type: AssetFileType.Thumbnail,
+        path: newPath,
+      });
+      expect(mocks.move.delete).toHaveBeenCalledExactlyOnceWith(move.id);
+      expect(paths.has(fixedPath)).toBe(false);
+      expect(paths.has(newPath)).toBe(true);
+    });
+
+    it('should retain a generated thumbnail suffix when migrating', async () => {
+      const id = newUuid();
+      const generation = newUuid();
+      const oldPath = `/old/${id}_thumbnail_${generation}.webp`;
+      const asset = AssetFactory.from({ id }).file({ type: AssetFileType.Thumbnail, path: oldPath }).build();
+      mocks.assetJob.getForMigrationJob.mockResolvedValue(asset);
+      mocks.move.create.mockResolvedValue({
+        entityId: id,
+        id: 'move-id',
+        newPath: '/new/path',
+        oldPath,
+        pathType: AssetPathType.Original,
+      });
+
+      await expect(sut.handleAssetMigration({ id })).resolves.toBe(JobStatus.Success);
+      expect(mocks.move.create).toHaveBeenCalledWith({
+        entityId: id,
+        pathType: AssetFileType.Thumbnail,
+        oldPath,
+        newPath: join(
+          '/data/thumbs',
+          asset.ownerId,
+          id.slice(0, 2),
+          id.slice(2, 4),
+          `${id}_thumbnail_${generation}.webp`,
+        ),
+      });
     });
   });
 
@@ -369,6 +448,33 @@ describe(MediaService.name, () => {
       mocks.media.getImageMetadata.mockResolvedValue({ width: 100, height: 100 });
     });
 
+    it.each([
+      [ImageFormat.Webp, '1', false],
+      [ImageFormat.Jpeg, '1', true],
+      [ImageFormat.Jpeg, '0', false],
+    ])(
+      'should enable dual-layer HEIC reconstruction for thumbnail format %s and capability %s: %s',
+      async (format, capability, enabled) => {
+        vi.stubEnv('IMMICH_HEIF_HDR', capability);
+        try {
+          const asset = AssetFactory.from({ originalPath: '/original/image.heic' }).exif({}).build();
+          mocks.systemMetadata.get.mockResolvedValue({ image: { thumbnail: { format } } });
+          mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
+
+          await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+
+          expect(mocks.media.decodeImage).toHaveBeenCalledWith(
+            asset.originalPath,
+            enabled
+              ? expect.objectContaining({ heifGainMap: true })
+              : expect.not.objectContaining({ heifGainMap: expect.anything() }),
+          );
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
     it.each(['unrecognized JPEG structure', 'unmarked APP5 pair', 'source read error'])(
       'should use the original SDR bitmap after a CUVA fallback (%s)',
       async (reason) => {
@@ -376,6 +482,7 @@ describe(MediaService.name, () => {
         try {
           const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'HUAWEI' }).build();
           const bitmap = stubBitmap({ width: 100, height: 100, isHdr: false });
+          mocks.storage.stat.mockResolvedValue({ size: 1024 } as never);
           mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
           mocks.media.decodeImage.mockResolvedValue(bitmap);
           if (reason === 'source read error') {
@@ -398,18 +505,91 @@ describe(MediaService.name, () => {
           expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
             bitmap,
             expect.objectContaining({ format: ImageFormat.Webp }),
-            expect.stringMatching(/_thumbnail\.webp$/),
+            expect.stringMatching(/_thumbnail_random-uuid\.webp$/),
           );
           expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
             bitmap,
             expect.objectContaining({ format: ImageFormat.Jpeg }),
-            expect.stringMatching(/_preview\.jpeg$/),
+            expect.stringMatching(/_preview_random-uuid\.jpeg$/),
           );
         } finally {
           vi.unstubAllEnvs();
         }
       },
     );
+
+    it('should use the upstream decoder for an already supported HDR photo', async () => {
+      const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'HUAWEI' }).build();
+      mocks.systemMetadata.get.mockResolvedValue({ image: { thumbnail: { format: ImageFormat.Jpeg } } });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
+      mocks.media.decodeImage.mockResolvedValue(stubBitmap({ width: 100, height: 100, isHdr: true }));
+
+      await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.storage.readFile).not.toHaveBeenCalled();
+      expect(mocks.media.decodeCuvaImage).not.toHaveBeenCalled();
+    });
+
+    it('should not read an oversized Huawei JPEG into memory for CUVA detection', async () => {
+      const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'HUAWEI' }).build();
+      mocks.systemMetadata.get.mockResolvedValue({ image: { thumbnail: { format: ImageFormat.Jpeg } } });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
+      mocks.media.decodeImage.mockResolvedValue(stubBitmap({ width: 100, height: 100, isHdr: false }));
+      mocks.storage.stat.mockResolvedValue({ size: 64 * 1024 * 1024 + 1 } as never);
+
+      await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.storage.readFile).not.toHaveBeenCalled();
+      expect(mocks.media.decodeCuvaImage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [1, true],
+      [2, true],
+      [1, false],
+      [2, false],
+    ])('should only reconstruct CUVA with a valid type %i offset: %s', async (offsetType, valid) => {
+      vi.stubEnv('CUVA_TO_ISO_HDR', 'false');
+      try {
+        const asset = AssetFactory.from({ originalPath: '/original/image.jpg' }).exif({ make: 'HUAWEI' }).build();
+        const disposeSdr = vi.fn();
+        const disposeHdr = vi.fn();
+        const sdr = stubBitmap({ width: 100, height: 100, isHdr: false, [Symbol.dispose]: disposeSdr });
+        const hdr = stubBitmap({ width: 100, height: 100, isHdr: true, [Symbol.dispose]: disposeHdr });
+        const header = Buffer.alloc(30);
+        Buffer.from('ffd8ffe5001a49545554333526040006000202', 'hex').copy(header);
+        header[18] = offsetType;
+        const primary = Buffer.concat([header, Buffer.from('ffda000211ffc40005ffd900ffda000222ffd9', 'hex')]);
+        const secondary = Buffer.alloc(62);
+        Buffer.from('ffd8ffe5003449545554333526000400060202', 'hex').copy(secondary);
+        Buffer.from('ffda0002ffd9', 'hex').copy(secondary, 56);
+        const gap = Buffer.from('ffd8ffd9', 'hex');
+        const offset = primary.length + gap.length + (valid ? 0 : 1);
+        primary.writeUInt32BE(offset, 22);
+        primary.writeUInt32BE(offset - 30, 26);
+        mocks.storage.stat.mockResolvedValue({ size: primary.length + gap.length + secondary.length } as never);
+        mocks.storage.readFile.mockResolvedValueOnce(Buffer.concat([primary, gap, secondary]));
+        mocks.systemMetadata.get.mockResolvedValue({ image: { thumbnail: { format: ImageFormat.Jpeg } } });
+        mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
+        mocks.media.decodeImage.mockResolvedValueOnce(sdr);
+        mocks.media.decodeCuvaImage.mockResolvedValueOnce(hdr);
+
+        await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+
+        expect(mocks.media.decodeImage).toHaveBeenCalledOnce();
+        expect(mocks.media.decodeCuvaImage).toHaveBeenCalledTimes(valid ? 1 : 0);
+        if (valid) expect(mocks.media.decodeCuvaImage).toHaveBeenCalledWith(primary, secondary, expect.any(Object));
+        expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
+          valid ? hdr : sdr,
+          expect.any(Object),
+          expect.any(String),
+        );
+        expect(disposeSdr).toHaveBeenCalledOnce();
+        expect(disposeHdr).toHaveBeenCalledTimes(valid ? 1 : 0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
 
     it('should skip thumbnail generation if asset not found', async () => {
       mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(void 0);
@@ -464,6 +644,50 @@ describe(MediaService.name, () => {
           files: expect.arrayContaining([asset.files[0].path]),
         },
       });
+    });
+
+    it('should keep the current WebP after older file deletions run following a format round trip', async () => {
+      const asset = AssetFactory.from().exif().build();
+      const jobAsset = getForGenerateThumbnail(asset);
+      const legacyPath = StorageCore.getImagePath(asset, {
+        fileType: AssetFileType.Thumbnail,
+        format: ImageFormat.Webp,
+        isEdited: false,
+      });
+      const disk = new Set([legacyPath]);
+      mocks.crypto.randomUUID.mockImplementation(newUuid);
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(jobAsset);
+      mocks.media.generateThumbnail.mockImplementation((_bitmap, _options, path) => {
+        disk.add(path);
+        return Promise.resolve();
+      });
+      mocks.asset.upsertFiles.mockImplementation((files) => {
+        jobAsset.files = files.map((file) => getDehydrated(AssetFileFactory.create(file)));
+        return Promise.resolve();
+      });
+
+      for (const format of [ImageFormat.Webp, ImageFormat.Jpeg, ImageFormat.Webp]) {
+        clearConfigCache();
+        mocks.systemMetadata.get.mockResolvedValue({ image: { thumbnail: { format } } });
+        await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
+        const thumbnail = jobAsset.files.find(({ type }) => type === AssetFileType.Thumbnail);
+        expect(extname(thumbnail!.path)).toBe(`.${format}`);
+      }
+      expect(mocks.job.queue).toHaveBeenCalledTimes(2);
+
+      const { sut: storage, mocks: storageMocks } = newTestService(StorageService);
+      storageMocks.storage.unlink.mockImplementation((path) => {
+        disk.delete(path);
+        return Promise.resolve();
+      });
+      await storage.handleDeleteFiles({ files: [legacyPath] });
+      for (const [job] of mocks.job.queue.mock.calls) {
+        if (job.name === JobName.FileDelete) {
+          await storage.handleDeleteFiles(job.data);
+        }
+      }
+
+      expect(disk).toEqual(new Set(jobAsset.files.map(({ path }) => path)));
     });
 
     it('should generate P3 thumbnails for a wide gamut image', async () => {
@@ -576,12 +800,12 @@ describe(MediaService.name, () => {
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
         expect.objectContaining({ format: ImageFormat.Jpeg, size: 1440, decodingTier: 0 }),
-        expect.stringMatching(/_preview\.jpeg$/),
+        expect.stringMatching(/_preview_random-uuid\.jpeg$/),
       );
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
         expect.objectContaining({ format: ImageFormat.Webp, size: 250, decodingTier: 4 }),
-        expect.stringMatching(/_thumbnail\.webp$/),
+        expect.stringMatching(/_thumbnail_random-uuid\.webp$/),
       );
       expect(mocks.media.generateThumbhash).toHaveBeenCalledWith(rawBuffer, {});
       expect(mocks.asset.upsertFiles).toHaveBeenCalledWith([
@@ -619,12 +843,12 @@ describe(MediaService.name, () => {
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ format: ImageFormat.Jxl }),
-        expect.stringMatching(/_preview\.jxl$/),
+        expect.stringMatching(/_preview_random-uuid\.jxl$/),
       );
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ format: ImageFormat.Jxl }),
-        expect.stringMatching(/_thumbnail\.jxl$/),
+        expect.stringMatching(/_thumbnail_random-uuid\.jxl$/),
       );
     });
 
@@ -861,8 +1085,9 @@ describe(MediaService.name, () => {
       mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
       const thumbhashBuffer = Buffer.from('a thumbhash', 'utf8');
       mocks.media.generateThumbhash.mockResolvedValue(thumbhashBuffer);
-      const previewPath = `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_preview.${format}`;
-      const thumbnailPath = `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail.webp`;
+      const directory = join('/data/thumbs', asset.ownerId, asset.id.slice(0, 2), asset.id.slice(2, 4));
+      const previewPath = join(directory, `${asset.id}_preview_random-uuid.${format}`);
+      const thumbnailPath = join(directory, `${asset.id}_thumbnail_random-uuid.webp`);
 
       await sut.handleGenerateThumbnails({ id: asset.id });
 
@@ -907,8 +1132,9 @@ describe(MediaService.name, () => {
       mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
       const thumbhashBuffer = Buffer.from('a thumbhash', 'utf8');
       mocks.media.generateThumbhash.mockResolvedValue(thumbhashBuffer);
-      const previewPath = `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_preview.jpeg`;
-      const thumbnailPath = `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail.${format}`;
+      const directory = join('/data/thumbs', asset.ownerId, asset.id.slice(0, 2), asset.id.slice(2, 4));
+      const previewPath = join(directory, `${asset.id}_preview_random-uuid.jpeg`);
+      const thumbnailPath = join(directory, `${asset.id}_thumbnail_random-uuid.${format}`);
 
       await sut.handleGenerateThumbnails({ id: asset.id });
 
@@ -962,7 +1188,7 @@ describe(MediaService.name, () => {
           format: ImageFormat.Jpeg,
           progressive: true,
         }),
-        expect.stringContaining('preview.jpeg'),
+        expect.stringContaining('preview_random-uuid.jpeg'),
       );
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
@@ -970,7 +1196,7 @@ describe(MediaService.name, () => {
           format: ImageFormat.Webp,
           progressive: false,
         }),
-        expect.stringContaining('thumbnail.webp'),
+        expect.stringContaining('thumbnail_random-uuid.webp'),
       );
       expect(mocks.asset.upsertFiles).toHaveBeenCalledWith([
         expect.objectContaining({
@@ -1001,7 +1227,7 @@ describe(MediaService.name, () => {
           format: ImageFormat.Jpeg,
           progressive: false,
         }),
-        expect.stringContaining('preview.jpeg'),
+        expect.stringContaining('preview_random-uuid.jpeg'),
       );
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
@@ -1009,7 +1235,7 @@ describe(MediaService.name, () => {
           format: ImageFormat.Jpeg,
           progressive: true,
         }),
-        expect.stringContaining('thumbnail.jpeg'),
+        expect.stringContaining('thumbnail_random-uuid.jpeg'),
       );
       expect(mocks.asset.upsertFiles).toHaveBeenCalledWith([
         expect.objectContaining({
@@ -1447,7 +1673,7 @@ describe(MediaService.name, () => {
       expect(mocks.media.generateThumbnail).not.toHaveBeenCalledWith(
         expect.anything(),
         expect.anything(),
-        expect.stringContaining('fullsize.jpeg'),
+        expect.stringContaining('fullsize_random-uuid.jpeg'),
       );
     });
 
@@ -1555,7 +1781,7 @@ describe(MediaService.name, () => {
           format: ImageFormat.Jpeg,
           progressive: true,
         }),
-        expect.stringContaining('fullsize.jpeg'),
+        expect.stringContaining('fullsize_random-uuid.jpeg'),
       );
     });
   });
@@ -1671,17 +1897,17 @@ describe(MediaService.name, () => {
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
         expect.anything(),
-        expect.stringContaining('preview_edited.jpeg'),
+        expect.stringContaining('preview_edited_random-uuid.jpeg'),
       );
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
         expect.anything(),
-        expect.stringContaining('thumbnail_edited.webp'),
+        expect.stringContaining('thumbnail_edited_random-uuid.webp'),
       );
       expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
         rawBuffer,
         expect.anything(),
-        expect.stringContaining('fullsize_edited.jpeg'),
+        expect.stringContaining('fullsize_edited_random-uuid.jpeg'),
       );
     });
 

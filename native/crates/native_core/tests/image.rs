@@ -47,6 +47,7 @@ fn options(profile: Profile) -> Decode {
         strict: true,
         orientation: None,
         size: None,
+        heif_gain_map: None,
     }
 }
 
@@ -372,6 +373,88 @@ fn hdr_of_halves(path: &str) -> [[f64; 3]; 2] {
     assert_eq!(call(operation, options).unwrap(), 0);
     let (width, middle) = (hdr.get_width(), hdr.get_height() / 2);
     [width / 4, width * 3 / 4].map(|x| hdr.getpoint(x, middle).unwrap().try_into().unwrap())
+}
+
+fn cuva_jpeg(width: i32, height: i32, bands: i32, pixels: &[u8], icc: Option<&[u8]>) -> Vec<u8> {
+    vips::init().unwrap();
+    let mut image =
+        Image::new_from_memory_copy(pixels, width, height, bands, BandFormat::Uchar).unwrap();
+    if let Some(icc) = icc {
+        image.set_blob_copy("icc-profile-data", icc).unwrap();
+    }
+    image.jpegsave_buffer().unwrap()
+}
+
+fn cuva_exif_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+    [
+        &jpeg[..2],
+        b"\xff\xe1\x00\x22Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00",
+        &[orientation, 0, 0, 0, 0, 0, 0, 0],
+        &jpeg[2..],
+    ].concat()
+}
+
+#[test]
+fn cuva_writes_hdr_jpeg_and_jxl() {
+    vips::init().unwrap();
+    let p3 = Image::profile_load("p3").unwrap();
+    let base = cuva_jpeg(128, 64, 3, &vec![255; 128 * 64 * 3], Some(&p3));
+    let base = cuva_exif_orientation(&base, 2);
+    let gain: Vec<_> = (0..64 * 32)
+        .map(|i| if i % 64 < 32 { 0 } else { 255 })
+        .collect();
+    let gain = cuva_jpeg(64, 32, 1, &gain, None);
+    let options = options(Profile::P3);
+    let bitmap = Bitmap::decode_cuva(&base, &gain, &options).unwrap();
+    assert!(bitmap.has_hdr());
+    let sdr = Bitmap::decode(Source::Buffer(&base), &options).unwrap();
+    assert_eq!(
+        bitmap.rgba(&transform()).unwrap(),
+        sdr.rgba(&transform()).unwrap()
+    );
+
+    let directory = tempdir("cuva");
+    for (extension, format) in [("jpg", Format::Jpeg), ("jxl", Format::Jxl)] {
+        let path = format!("{directory}/out.{extension}");
+        bitmap.save(&transform(), encode(format), &path).unwrap();
+        let dim = ((0.5325_f64 + 0.055) / 1.055).powf(2.4) * 1000.0 / 203.0;
+        assert_close(hdr_of_halves(&path), [[1000.0 / 203.0; 3], [dim; 3]]);
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn cuva_sizes_portrait_pixels_and_handles_invalid_exif() {
+    let base = cuva_jpeg(64, 128, 3, &vec![255; 64 * 128 * 3], None);
+    let gain = cuva_jpeg(32, 64, 1, &vec![255; 32 * 64], None);
+    let mut decode = Decode {
+        size: Some(32),
+        ..options(Profile::Srgb)
+    };
+    for (exif, expected) in [(0, (32, 64)), (6, (64, 32))] {
+        let bitmap =
+            Bitmap::decode_cuva(&cuva_exif_orientation(&base, exif), &gain, &decode).unwrap();
+        assert_eq!((bitmap.width(), bitmap.height()), expected);
+    }
+    decode.orientation = Some(0);
+    let bitmap = Bitmap::decode_cuva(&cuva_exif_orientation(&base, 6), &gain, &decode).unwrap();
+    assert_eq!((bitmap.width(), bitmap.height()), (64, 32));
+    decode.orientation = Some(1);
+    let bitmap = Bitmap::decode_cuva(&cuva_exif_orientation(&base, 6), &gain, &decode).unwrap();
+    assert_eq!((bitmap.width(), bitmap.height()), (32, 64));
+}
+
+#[test]
+fn cuva_rejects_invalid_inputs_and_unsupported_base_colour() {
+    let decode = options(Profile::Srgb);
+    let base = cuva_jpeg(8, 8, 3, &[255; 8 * 8 * 3], None);
+    let tiny = cuva_jpeg(1, 2, 1, &[128; 2], None);
+    let gain = cuva_jpeg(2, 2, 1, &[128; 4], None);
+    assert!(Bitmap::decode_cuva(&base, &tiny, &decode).is_err());
+    assert!(Bitmap::decode_cuva(&base, b"not JPEG", &decode).is_err());
+    let icc = moxcms::ColorProfile::new_bt2020().encode().unwrap();
+    let wide = cuva_jpeg(8, 8, 3, &[255; 8 * 8 * 3], Some(&icc));
+    assert!(Bitmap::decode_cuva(&wide, &gain, &decode).is_err());
 }
 
 fn assert_close(actual: [[f64; 3]; 2], expected: [[f64; 3]; 2]) {

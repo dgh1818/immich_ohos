@@ -5,7 +5,11 @@ pub mod colour;
 #[cfg(feature = "convert")]
 pub mod convert;
 #[cfg(feature = "server")]
+mod cuva;
+#[cfg(feature = "server")]
 mod gain;
+#[cfg(all(feature = "server", immich_heif_hdr))]
+mod heif_hdr;
 #[cfg(feature = "server")]
 pub mod image;
 #[cfg(feature = "server")]

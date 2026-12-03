@@ -64,6 +64,7 @@ fn decode(path: &str, profile: Profile) -> Bitmap {
         strict: true,
         orientation: None,
         size: Some(512),
+        heif_gain_map: None,
     };
     Bitmap::decode(Source::File(path), &options).unwrap()
 }

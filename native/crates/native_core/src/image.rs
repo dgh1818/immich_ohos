@@ -5,9 +5,9 @@ use rs_vips::VipsImage as Image;
 use rs_vips::enums::{Angle, Direction, Interpretation};
 
 use crate::colour::{self, Colour, Linear, Profile};
-use crate::gain;
 use crate::io::{Encode, Hdr, Source};
-use crate::vips::{self, Result};
+use crate::vips::{self, Error, Result};
+use crate::{cuva, gain};
 
 #[napi(object)]
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +16,7 @@ pub struct Decode {
     pub strict: bool,
     pub orientation: Option<i32>,
     pub size: Option<u32>,
+    pub heif_gain_map: Option<bool>,
 }
 
 #[napi(string_enum = "lowercase")]
@@ -111,37 +112,81 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    fn load(mut linear: Linear, scale: Option<f64>, orientation: Option<i32>) -> Result<Linear> {
+        if let Some(scale) = scale {
+            linear = linear.resize(scale)?;
+        }
+        let linear = linear.map(|image| {
+            let mut image = image.clone();
+            if let Some(orientation) = orientation {
+                image = image.copy()?;
+                image.set_int("orientation", orientation)?;
+            }
+            Ok(image.autorot()?)
+        })?;
+        // Reading a pixel decodes the file, so the decoder's memory is released before the
+        // copy is allocated.
+        linear.image().getpoint(0, 0)?;
+        linear.map(|image| Ok(image.copy_memory()?))
+    }
+
     pub fn decode(source: Source, options: &Decode) -> Result<Self> {
         let image = source.open(options.strict)?;
         let scale = Fit::Outside.scale(&image, options.size);
-        let load = |mut linear: Linear| -> Result<Linear> {
-            if let Some(scale) = scale {
-                linear = linear.resize(scale)?;
-            }
-            let linear = linear.map(|image| {
-                let mut image = image.clone();
-                if let Some(orientation) = options.orientation {
-                    image = image.copy()?;
-                    image.set_int("orientation", orientation)?;
-                }
-                Ok(image.autorot()?)
-            })?;
-            // Reading a pixel decodes the file, so the decoder's memory is released before the
-            // copy is allocated.
-            linear.image().getpoint(0, 0)?;
-            linear.map(|image| Ok(image.copy_memory()?))
-        };
+        let load = |linear| Self::load(linear, scale, options.orientation);
         let colour = Colour::of(&image, options.profile)?;
         let gained = image.get_typeof("gainmap-data")? != 0;
         let linear = Linear::new(&image)?;
         let restored = match colour {
             Colour::Sdr(_) if gained => Some(load(gain::restore(&image, &linear)?)?),
+            #[cfg(immich_heif_hdr)]
+            Colour::Sdr(_) if options.heif_gain_map == Some(true) => {
+                let orientation = options
+                    .orientation
+                    .unwrap_or_else(|| image.get_orientation());
+                crate::heif_hdr::restore(source, &image)
+                    .and_then(|restored| {
+                        restored
+                            .map(|restored| Self::load(restored, scale, Some(orientation)))
+                            .transpose()
+                    })
+                    .unwrap_or_default()
+            }
             _ => None,
         };
         Ok(Self {
             linear: load(linear)?,
             restored,
             colour,
+            profile: options.profile,
+            headroom: Arc::default(),
+        })
+    }
+
+    pub fn decode_cuva(base: &[u8], gainmap: &[u8], options: &Decode) -> Result<Self> {
+        if options.size == Some(0)
+            || options
+                .orientation
+                .is_some_and(|value| !(0..=8).contains(&value))
+        {
+            return Err(Error(
+                "invalid legacy CUVA decode size or orientation".into(),
+            ));
+        }
+        let (base, gainmap) = cuva::open_pair(base, gainmap, options.strict)?;
+        let scale = Fit::Outside.scale(&base, options.size);
+        let orientation = Some(
+            options
+                .orientation
+                .filter(|&value| value != 0)
+                .unwrap_or_else(|| base.get_orientation()),
+        );
+        let restored = Self::load(cuva::restore(&base, &gainmap)?, scale, orientation)?;
+        drop(gainmap);
+        Ok(Self {
+            linear: Self::load(Linear::new(&base)?, scale, orientation)?,
+            restored: Some(restored),
+            colour: Colour::Sdr(options.profile),
             profile: options.profile,
             headroom: Arc::default(),
         })

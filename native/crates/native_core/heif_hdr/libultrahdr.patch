@@ -1,0 +1,68 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -691,7 +691,8 @@
+     ExternalProject_Add(${LIBHEIF_TARGET_NAME}
+         GIT_REPOSITORY https://github.com/strukturag/libheif.git
+         GIT_TAG 4a3f74bc593ebfc29becc1ed5dd0a61cc66d40e1
+         PATCH_COMMAND ${LIBHEIF_PATCH_CMD}
++        COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/immich-libheif.patch
+         PREFIX ${LIBHEIF_PREFIX_DIR}
+         SOURCE_DIR ${LIBHEIF_SOURCE_DIR}
+         BINARY_DIR ${LIBHEIF_BINARY_DIR}
+@@ -703,7 +703,7 @@
+                    -DBUILD_SHARED_LIBS=OFF
+                    -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON
+                    -DWITH_DOCS=OFF
+-                   -DENABLE_PLUGIN_LOADING=ON
++                   -DENABLE_PLUGIN_LOADING=OFF
+                    -DWITH_EXAMPLES=OFF
+                    -DWITH_GDK_PIXBUF=OFF
+                    -DWITH_LIBSHARPYUV=OFF
+--- a/lib/src/heifultrahdr.cpp
++++ b/lib/src/heifultrahdr.cpp
+@@ -22,5 +22,6 @@
+ #include "ultrahdr/heifultrahdr.h"
+ #include "ultrahdr/gainmapmath.h"
+ #include "ultrahdr/gainmapmetadata.h"
++#include "immich-icc.h"
+
+ #define UHDR_CG_BT_601 static_cast<uhdr_color_gamut_t>(3)
+@@ -574,6 +575,7 @@
+   heif_context* ctx = nullptr;
+   heif_error nclx_err;
+   uhdr_color_gamut_t sdr_cg = UHDR_CG_BT_709;
++  uhdr_color_gamut_t icc_cg = UHDR_CG_UNSPECIFIED;
+   uhdr_color_transfer_t sdr_ct = UHDR_CT_SRGB;
+   uhdr_color_range_t sdr_range = UHDR_CR_FULL_RANGE;
+   uhdr_color_gamut_t gm_cg = UHDR_CG_BT_709;
+@@ -594,6 +596,10 @@
+       ctx, static_cast<const uint8_t*>(uhdr_compressed_img->data), uhdr_compressed_img->data_sz,
+       nullptr))
+   HEIF_ERR_CHECK(heif_context_get_primary_image_handle(ctx, &base_handle))
++  if (!heif_icc_gamut(base_handle, icc_cg)) {
++    status.error_code = UHDR_CODEC_UNSUPPORTED_FEATURE;
++    goto CleanUp;
++  }
+   decoding_options = heif_decoding_options_alloc();
+   out_colorspace = heif_colorspace_RGB;
+   out_chroma = heif_chroma_interleaved_RGBA;
+@@ -613,6 +619,10 @@
+   sdr_ct = (nclx_err.code == heif_error_Ok && nclx != nullptr)
+                ? map_transfer_inverse(nclx->transfer_characteristics)
+                : UHDR_CT_SRGB;
++  if (icc_cg != UHDR_CG_UNSPECIFIED) {
++    sdr_cg = icc_cg;
++    sdr_ct = UHDR_CT_SRGB;
++  }
+   sdr_range = (nclx_err.code == heif_error_Ok && nclx != nullptr)
+                   ? (nclx->full_range_flag ? UHDR_CR_FULL_RANGE : UHDR_CR_LIMITED_RANGE)
+                   : UHDR_CR_FULL_RANGE;
+@@ -627,7 +627,7 @@
+   if (gainmap_metadata != nullptr || output_ct != UHDR_CT_SRGB) {
+     HEIF_ERR_CHECK(heif_image_handle_get_gain_map_image_handle(base_handle, &gainmap_handle))
+     status = heif_get_gainmap_metadata(base_handle, &metadata);
+-    if (status.error_code != UHDR_CODEC_OK) return status;
++    if (status.error_code != UHDR_CODEC_OK) goto CleanUp;
+     if (gainmap_metadata != nullptr) {
+       std::copy(metadata.min_content_boost, metadata.min_content_boost + 3,
+                 gainmap_metadata->min_content_boost);

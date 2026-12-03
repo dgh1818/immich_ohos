@@ -132,3 +132,16 @@ pub fn decode_image(input: Either<String, Buffer>, options: Decode) -> AsyncTask
 pub fn image_dimensions(input: Either<String, Buffer>) -> AsyncTask<Work<Dimensions>> {
     Work::new(move || source(&input).dimensions())
 }
+
+#[napi(ts_return_type = "Promise<Bitmap>")]
+pub fn decode_cuva_image(
+    base: Buffer,
+    gainmap: Buffer,
+    options: Decode,
+) -> AsyncTask<Work<Bitmap>> {
+    Work::new(move || {
+        Ok(Bitmap(Some(image::Bitmap::decode_cuva(
+            &base, &gainmap, &options,
+        )?)))
+    })
+}
