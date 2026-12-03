@@ -319,11 +319,7 @@ describe(MediaService.name, () => {
 
     it('should move asset files', async () => {
       const asset = AssetFactory.from()
-        .files([
-          { type: AssetFileType.FullSize, path: '/old/fullsize.jpeg' },
-          { type: AssetFileType.Preview, path: '/old/preview.jpeg' },
-          { type: AssetFileType.Thumbnail, path: '/old/thumbnail.webp' },
-        ])
+        .files([AssetFileType.FullSize, AssetFileType.Preview, AssetFileType.Thumbnail])
         .build();
       mocks.assetJob.getForMigrationJob.mockResolvedValue(asset);
       mocks.move.create.mockResolvedValue({
@@ -354,27 +350,6 @@ describe(MediaService.name, () => {
         newPath: `/data/thumbs/${asset.ownerId}/${asset.id.slice(0, 2)}/${asset.id.slice(2, 4)}/${asset.id}_thumbnail.webp`,
       });
       expect(mocks.move.create).toHaveBeenCalledTimes(3);
-    });
-
-    it('should preserve the JPEG format of an HDR thumbnail during migration', async () => {
-      const asset = AssetFactory.from().file({ type: AssetFileType.Thumbnail, path: '/old/thumbnail.jpeg' }).build();
-      mocks.assetJob.getForMigrationJob.mockResolvedValue(asset);
-      mocks.move.create.mockResolvedValue({
-        entityId: asset.id,
-        id: 'move-id',
-        newPath: '/new/path',
-        oldPath: '/old/thumbnail.jpeg',
-        pathType: AssetFileType.Thumbnail,
-      });
-
-      await sut.handleAssetMigration({ id: asset.id });
-
-      expect(mocks.move.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          oldPath: '/old/thumbnail.jpeg',
-          newPath: expect.stringMatching(/_thumbnail\.jpeg$/),
-        }),
-      );
     });
   });
 
@@ -447,87 +422,6 @@ describe(MediaService.name, () => {
         data: {
           files: expect.arrayContaining([asset.files[0].path]),
         },
-      });
-    });
-
-    it('should generate JPEG thumbnails and previews for a JPEG with a gain map', async () => {
-      const asset = AssetFactory.from({ originalPath: '/original/hdr.jpg' })
-        .file({ type: AssetFileType.Thumbnail, path: '/old/thumbnail.webp' })
-        .exif()
-        .build();
-      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
-      mocks.media.hasGainMap.mockResolvedValue(true);
-      mocks.media.generateHdrThumbnail.mockResolvedValue(Buffer.from('hdr'));
-
-      await sut.handleGenerateThumbnails({ id: asset.id });
-
-      expect(mocks.media.hasGainMap).toHaveBeenCalledWith(asset.originalPath);
-      expect(mocks.media.generateHdrThumbnail).toHaveBeenCalledWith(
-        asset.originalPath,
-        expect.objectContaining({ size: 250 }),
-      );
-      expect(mocks.media.generateHdrThumbnail).toHaveBeenCalledWith(
-        asset.originalPath,
-        expect.objectContaining({ size: 1440 }),
-      );
-      expect(mocks.media.writeHdrThumbnail).toHaveBeenCalledWith(
-        expect.stringMatching(/_thumbnail\.jpeg$/),
-        Buffer.from('hdr'),
-      );
-      expect(mocks.media.writeHdrThumbnail).toHaveBeenCalledWith(
-        expect.stringMatching(/_preview\.jpeg$/),
-        Buffer.from('hdr'),
-      );
-      expect(mocks.job.queue).toHaveBeenCalledWith({
-        name: JobName.FileDelete,
-        data: { files: ['/old/thumbnail.webp'] },
-      });
-    });
-
-    it('should retain configured SDR formats when HDR thumbnail generation fails', async () => {
-      const asset = AssetFactory.from({ originalPath: '/original/hdr.jpg' }).exif().build();
-      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
-      mocks.media.hasGainMap.mockResolvedValue(true);
-      mocks.media.generateHdrThumbnail.mockRejectedValue(new Error('invalid gain map'));
-
-      await sut.handleGenerateThumbnails({ id: asset.id });
-
-      expect(mocks.media.writeHdrThumbnail).not.toHaveBeenCalled();
-      expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ format: ImageFormat.Webp, size: 250 }),
-        expect.stringMatching(/_thumbnail\.webp$/),
-      );
-      expect(mocks.media.generateThumbnail).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ format: ImageFormat.Jpeg, size: 1440 }),
-        expect.stringMatching(/_preview\.jpeg$/),
-      );
-    });
-
-    it('should leave existing file records unchanged on an HDR write failure and recover on retry', async () => {
-      const asset = AssetFactory.from({ originalPath: '/original/hdr.jpg' })
-        .file({ type: AssetFileType.Thumbnail, path: '/old/thumbnail.webp' })
-        .exif()
-        .build();
-      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue(getForGenerateThumbnail(asset));
-      mocks.media.hasGainMap.mockResolvedValue(true);
-      mocks.media.generateHdrThumbnail.mockResolvedValue(Buffer.from('hdr'));
-      mocks.media.writeHdrThumbnail.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('write failed'));
-
-      await expect(sut.handleGenerateThumbnails({ id: asset.id })).rejects.toThrow('write failed');
-      expect(mocks.asset.upsertFiles).not.toHaveBeenCalled();
-      expect(mocks.job.queue).not.toHaveBeenCalled();
-
-      await expect(sut.handleGenerateThumbnails({ id: asset.id })).resolves.toBe(JobStatus.Success);
-      expect(mocks.asset.upsertFiles).toHaveBeenCalledWith(
-        expect.arrayContaining([
-          expect.objectContaining({ type: AssetFileType.Thumbnail, path: expect.stringMatching(/_thumbnail\.jpeg$/) }),
-        ]),
-      );
-      expect(mocks.job.queue).toHaveBeenCalledWith({
-        name: JobName.FileDelete,
-        data: { files: ['/old/thumbnail.webp'] },
       });
     });
 

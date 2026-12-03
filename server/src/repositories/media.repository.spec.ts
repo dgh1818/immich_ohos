@@ -1,13 +1,11 @@
 import { mkdtempDisposableSync, statSync } from 'node:fs';
-import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import sharp, { Sharp } from 'sharp';
+import sharp from 'sharp';
 import { AssetEditAction, MirrorAxis } from 'src/dtos/editing.dto.js';
 import { Colorspace, ImageFormat } from 'src/enum.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { MediaRepository } from 'src/repositories/media.repository.js';
-import { encodeIsoGainmapJpeg } from 'src/utils/hdr-gainmap.js';
 import { automock } from 'test/utils.js';
 
 const getPixelColor = async (buffer: Buffer, x: number, y: number) => {
@@ -323,83 +321,6 @@ describe(MediaRepository.name, () => {
   });
 
   describe('generateThumbnail', () => {
-    it('should preserve the gain map, colour profile and orientation of an HDR JPEG', async () => {
-      const dir = mkdtempDisposableSync(join(tmpdir(), 'media-repository-hdr-'));
-      try {
-        const baseBlock = await sharp({ create: { width: 80, height: 40, channels: 3, background: '#f08080' } })
-          .png()
-          .toBuffer();
-        const gainBlock = await sharp({ create: { width: 40, height: 20, channels: 3, background: '#f0f0f0' } })
-          .png()
-          .toBuffer();
-        const base = await sharp({ create: { width: 160, height: 80, channels: 3, background: '#405060' } })
-          .composite([{ input: baseBlock, left: 0, top: 0 }])
-          .withMetadata({ orientation: 6 })
-          .withIccProfile('p3')
-          .jpeg()
-          .toBuffer();
-        const gain = await sharp({ create: { width: 80, height: 40, channels: 3, background: '#202020' } })
-          .composite([{ input: gainBlock, left: 0, top: 0 }])
-          .jpeg()
-          .toBuffer();
-        const input = join(dir.path, 'input.jpg');
-        const output = join(dir.path, 'output.jpg');
-        await fs.writeFile(input, encodeIsoGainmapJpeg(base, gain));
-
-        expect(await sut.hasGainMap(input)).toBe(true);
-        const result = await sut.generateHdrThumbnail(input, { size: 25, quality: 80 });
-        await sut.writeHdrThumbnail(output, result);
-        const metadata = await sharp(output).metadata();
-        expect(metadata).toMatchObject({ width: 50, height: 25, orientation: 6 });
-        expect(metadata.gainMap?.image.length).toBeGreaterThan(0);
-        expect(metadata.icc?.length).toBeGreaterThan(0);
-        const sdr = await sharp(output).rotate().raw().toBuffer({ resolveWithObject: true });
-        expect(sdr.info).toMatchObject({ width: 25, height: 50 });
-        expect(sdr.data[(8 * 25 + 18) * 3]).toBeGreaterThan(sdr.data[(8 * 25 + 6) * 3]);
-        const hdr = await (sharp(output) as Sharp & { withGainMap(): Sharp })
-          .withGainMap()
-          .rotate()
-          .raw({ depth: 'float' })
-          .toBuffer();
-        expect(hdr.readFloatLE((8 * 25 + 18) * 3 * 4)).toBeGreaterThan(1);
-        expect(hdr.readFloatLE((8 * 25 + 18) * 3 * 4)).toBeGreaterThan(hdr.readFloatLE((8 * 25 + 6) * 3 * 4));
-      } finally {
-        dir.remove();
-      }
-    });
-
-    it('should reject a thumbnail without a gain map', async () => {
-      const dir = mkdtempDisposableSync(join(tmpdir(), 'media-repository-hdr-'));
-      try {
-        const input = join(dir.path, 'input.jpg');
-        await sharp({ create: { width: 80, height: 40, channels: 3, background: '#78501e' } })
-          .jpeg()
-          .toFile(input);
-
-        expect(await sut.hasGainMap(input)).toBe(false);
-        await expect(sut.generateHdrThumbnail(input, { quality: 80, size: 20 })).rejects.toThrow(
-          'Generated JPEG does not contain a gain map',
-        );
-      } finally {
-        dir.remove();
-      }
-    });
-
-    it('should keep the old thumbnail if replacing it fails', async () => {
-      const dir = mkdtempDisposableSync(join(tmpdir(), 'media-repository-hdr-'));
-      const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('rename failed'));
-      try {
-        const output = join(dir.path, 'output.jpg');
-        await fs.writeFile(output, 'old');
-        await expect(sut.writeHdrThumbnail(output, Buffer.from('new'))).rejects.toThrow('rename failed');
-        expect(await fs.readFile(output, 'utf8')).toBe('old');
-        expect(await fs.readdir(dir.path)).toEqual(['output.jpg']);
-      } finally {
-        rename.mockRestore();
-        dir.remove();
-      }
-    });
-
     it('should process random Authentik thumbnail image', async () => {
       const response = await fetch(
         'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NHB4IiBoZWlnaHQ9IjY0cHgiIHZpZXdCb3g9IjAgMCA2NCA2NCIgdmVyc2lvbj0iMS4xIj48cmVjdCBmaWxsPSIjMzc3YjM3IiBjeD0iMzIiIGN5PSIzMiIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByPSIzMiIvPjx0ZXh0IHg9IjUwJSIgeT0iNTAlIiBzdHlsZT0iY29sb3I6ICNmZmY7IGxpbmUtaGVpZ2h0OiAxOyBmb250LWZhbWlseTogJ1JlZEhhdFRleHQnLCdPdmVycGFzcycsb3ZlcnBhc3MsaGVsdmV0aWNhLGFyaWFsLHNhbnMtc2VyaWY7ICIgZmlsbD0iI2ZmZiIgYWxpZ25tZW50LWJhc2VsaW5lPSJtaWRkbGUiIGRvbWluYW50LWJhc2VsaW5lPSJtaWRkbGUiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtc2l6ZT0iMjgiIGZvbnQtd2VpZ2h0PSI0MDAiIGR5PSIuMWVtIj5BQTwvdGV4dD48L3N2Zz4=',
