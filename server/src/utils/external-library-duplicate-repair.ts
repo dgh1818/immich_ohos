@@ -4,7 +4,7 @@ import { DB } from 'src/schema/index.js';
 import {
   repairExternalDuplicatePathsInTransaction,
   type ExternalDuplicateRepairResult,
-} from 'src/schema/ohos-migrations/repair-external-library-paths-v1.js';
+} from 'src/schema/ohos-migrations/repair-external-library-paths-v2.js';
 import type { ExternalDuplicateReparseItem, ExternalDuplicateReparseState } from 'src/types.js';
 
 export async function repairExternalDuplicatePaths(db: Kysely<DB>): Promise<ExternalDuplicateRepairResult> {

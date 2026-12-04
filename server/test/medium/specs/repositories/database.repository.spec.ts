@@ -185,7 +185,7 @@ describe('external library migration compatibility', () => {
       .execute();
     await sql`
       DELETE FROM system_metadata WHERE key IN (
-        'ohos-data-migration-repair-external-paths-v1', 'external-library-duplicate-repair-v1'
+        'ohos-data-migration-repair-external-paths-v1', 'ohos-data-migration-repair-external-paths-v2', 'external-library-duplicate-repair-v1'
       )
     `.execute(db);
     const history = await sut.getMigrations();
