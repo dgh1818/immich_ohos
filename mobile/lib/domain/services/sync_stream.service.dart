@@ -86,19 +86,33 @@ class SyncStreamService {
 
     // Start the sync stream and handle events
     bool shouldReset = false;
+    bool completed = false;
+    Future<void> processEvents(List<SyncEvent> events, Function() abort, Function() reset) async {
+      await _handleEvents(events, abort, reset);
+      if (!isCancelled && events.any((event) => event.type == SyncEntityType.syncCompleteV1)) {
+        completed = true;
+      }
+    }
+
     await _syncApiRepository.streamChanges(
-      _handleEvents,
+      processEvents,
       serverVersion: serverSemVer,
       onReset: () => shouldReset = true,
       abortSignal: _cancellation?.future,
     );
     if (shouldReset) {
       _logger.info("Resetting sync state as requested by server");
+      completed = false;
       await _syncApiRepository.streamChanges(
-        _handleEvents,
+        processEvents,
         serverVersion: serverSemVer,
         abortSignal: _cancellation?.future,
       );
+    }
+
+    if (!completed || isCancelled) {
+      _logger.warning('Remote sync ended without a complete checkpoint');
+      return false;
     }
 
     previousLength = migrations.length;

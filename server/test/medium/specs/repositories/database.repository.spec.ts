@@ -1,4 +1,5 @@
 import { Kysely, sql } from 'kysely';
+import { randomUUID } from 'node:crypto';
 import { AssetFileType, ChecksumAlgorithm } from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { DatabaseRepository } from 'src/repositories/database.repository.js';
@@ -165,6 +166,43 @@ describe('migrateFilePaths', () => {
 });
 
 describe('external library migration compatibility', () => {
+  it('automatically repairs an old duplicate once without changing upstream migration history', async () => {
+    await seedExternalAssets(false);
+    const keeper = await db
+      .selectFrom('asset')
+      .selectAll()
+      .where('originalPath', '=', '/first.jpg')
+      .executeTakeFirstOrThrow();
+    const extraId = randomUUID();
+    await db
+      .insertInto('asset')
+      .values({
+        ...keeper,
+        id: extraId,
+        checksumAlgorithm: ChecksumAlgorithm.sha1Path,
+        checksum: hashAssetPath(keeper.originalPath),
+      })
+      .execute();
+    await sql`
+      DELETE FROM system_metadata WHERE key IN (
+        'ohos-data-migration-repair-external-paths-v1', 'external-library-duplicate-repair-v1'
+      )
+    `.execute(db);
+    const history = await sut.getMigrations();
+
+    expect(await sut.runMigrations()).toBe(0);
+    expect(await sut.getMigrations()).toEqual(history);
+    const matches = await db.selectFrom('asset').selectAll().where('originalPath', '=', keeper.originalPath).execute();
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({ id: keeper.id, checksum: keeper.checksum });
+    const state = await sql<{ value: { selected: number; complete: boolean } }>`
+      SELECT value FROM system_metadata WHERE key = 'external-library-duplicate-repair-v1'
+    `.execute(db);
+    expect(state.rows[0].value).toMatchObject({ selected: 1, complete: true });
+    expect(await sut.runMigrations()).toBe(0);
+    expect(await sut.getMigrations()).toEqual(history);
+  });
+
   it('keeps a valid index with custom storage options and identifier quoting', async () => {
     await sql`ALTER INDEX "asset_ownerId_libraryId_checksum_idx" SET (fillfactor = 80)`.execute(db);
     const index = await getIndex();

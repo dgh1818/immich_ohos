@@ -281,9 +281,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         localSync,
         remoteSync,
         hash,
-        _handleBackup(
-          remoteSync: ready.then((ok) => ok && !_cancellationToken.isCompleted).catchError((_) => false),
-        ),
+        _handleBackup(remoteSync: ready.then((ok) => ok && !_cancellationToken.isCompleted).catchError((_) => false)),
       ]);
       if (budget != null) {
         await all.timeout(
@@ -446,6 +444,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         _cancellationToken,
         callbacks: UploadCallbacks(onError: (_, _) => failed++),
         useSequentialUpload: true,
+        remoteSyncComplete: true,
       );
       _logger.info("Background backup finished, $failed uploads failed");
       // Retry when at least one upload failed

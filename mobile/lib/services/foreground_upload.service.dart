@@ -80,6 +80,10 @@ class ForegroundUploadService {
     return _backupRepository.getAllCounts(userId);
   }
 
+  Future<({int matched, int processing})> getWeakMatchedCounts(String userId) {
+    return _backupRepository.getWeakMatchedCounts(userId);
+  }
+
   Future<List<LocalAsset>> getBackupCandidates(String userId, {bool onlyHashed = true}) {
     return _backupRepository.getCandidates(userId, onlyHashed: onlyHashed);
   }
@@ -90,8 +94,13 @@ class ForegroundUploadService {
     Completer<void> cancelToken, {
     UploadCallbacks callbacks = const UploadCallbacks(),
     bool useSequentialUpload = false,
+    bool remoteSyncComplete = false,
   }) async {
-    final candidates = await _backupRepository.getCandidates(userId);
+    final candidates = await _backupRepository.getCandidates(
+      userId,
+      applyExternalVideoMatching: true,
+      remoteSyncComplete: remoteSyncComplete,
+    );
     if (candidates.isEmpty) {
       return;
     }
@@ -100,18 +109,34 @@ class ForegroundUploadService {
     final hasWifi = networkCapabilities.isUnmetered;
     _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
 
-    if (useSequentialUpload) {
-      await _uploadSequentially(items: candidates, cancelToken: cancelToken, hasWifi: hasWifi, callbacks: callbacks);
-    } else {
-      await _executeWithWorkerPool<LocalAsset>(
-        items: candidates,
-        cancelToken: cancelToken,
-        shouldSkip: (asset) {
-          final requireWifi = _shouldRequireWiFi(asset);
-          return requireWifi && !hasWifi;
-        },
-        processItem: (asset) => uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
-      );
+    final guard = _ExternalVideoBackupGuard(_backupRepository, userId, remoteSyncComplete);
+    Future<void> uploadIfStillEligible(LocalAsset asset) async {
+      if (!await guard.shouldSkip(asset)) {
+        await uploadSingleAsset(asset, cancelToken, callbacks: callbacks);
+      }
+    }
+
+    try {
+      if (useSequentialUpload) {
+        await _uploadSequentially(
+          items: candidates,
+          cancelToken: cancelToken,
+          hasWifi: hasWifi,
+          upload: uploadIfStillEligible,
+        );
+      } else {
+        await _executeWithWorkerPool<LocalAsset>(
+          items: candidates,
+          cancelToken: cancelToken,
+          shouldSkip: (asset) {
+            final requireWifi = _shouldRequireWiFi(asset);
+            return requireWifi && !hasWifi;
+          },
+          processItem: uploadIfStillEligible,
+        );
+      }
+    } finally {
+      await guard.dispose();
     }
   }
 
@@ -120,7 +145,7 @@ class ForegroundUploadService {
     required List<LocalAsset> items,
     required Completer<void> cancelToken,
     required bool hasWifi,
-    required UploadCallbacks callbacks,
+    required Future<void> Function(LocalAsset) upload,
   }) async {
     await _storageRepository.clearCache();
     shouldAbortUpload = false;
@@ -136,7 +161,7 @@ class ForegroundUploadService {
         continue;
       }
 
-      await uploadSingleAsset(asset, cancelToken, callbacks: callbacks);
+      await upload(asset);
     }
   }
 
@@ -774,6 +799,59 @@ class ForegroundUploadService {
   bool _isOhosPickedLivePhotoVideo(File file) {
     return p.extension(_fileNameFromUriOrPath(file.path)).toLowerCase() == '.mp4';
   }
+}
+
+class _ExternalVideoBackupGuard {
+  _ExternalVideoBackupGuard(this.repository, this.userId, this.remoteSyncComplete);
+
+  final BackupRepository repository;
+  final String userId;
+  final bool remoteSyncComplete;
+  StreamSubscription<Set<String>>? _subscription;
+  Future<void>? _initialization;
+  Set<String> _matches = {};
+  Object? _error;
+  StackTrace? _errorStack;
+
+  Future<void> _listen() {
+    return _initialization ??= () async {
+      final ready = Completer<void>();
+      _subscription = repository
+          .watchExternalVideoMatches(userId)
+          .listen(
+            (matches) {
+              _matches = matches;
+              if (!ready.isCompleted) {
+                ready.complete();
+              }
+            },
+            onError: (Object error, StackTrace stack) {
+              _error = error;
+              _errorStack = stack;
+              if (!ready.isCompleted) {
+                ready.completeError(error, stack);
+              }
+            },
+          );
+      await ready.future;
+    }();
+  }
+
+  Future<bool> shouldSkip(LocalAsset asset) async {
+    if (!asset.isVideo || !await repository.externalVideoMatchingEnabled()) {
+      return false;
+    }
+    if (!remoteSyncComplete) {
+      return true;
+    }
+    await _listen();
+    if (_error case final error?) {
+      Error.throwWithStackTrace(error, _errorStack ?? StackTrace.current);
+    }
+    return await repository.externalVideoMatchingEnabled() && _matches.contains(asset.id);
+  }
+
+  Future<void> dispose() async => _subscription?.cancel();
 }
 
 const _ohosPickedImageExtensions = {'.jpg', '.jpeg', '.heic', '.heif', '.png', '.webp'};

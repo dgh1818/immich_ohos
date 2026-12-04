@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -15,6 +16,7 @@ import 'package:immich_mobile/platform/background_worker_lock_api.g.dart';
 import 'package:immich_mobile/platform/native_sync_api_ohos.g.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/sync_status.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
@@ -48,6 +50,8 @@ abstract class BackupState with _$BackupState {
     required int backupCount,
     required int remainderCount,
     required int processingCount,
+    @Default(0) int weakMatchedCount,
+    @Default(0) int weakMatchedProcessingCount,
     required bool isSyncing,
     @Default(BackupError.none) BackupError error,
     required Map<String, UploadStatus> uploadItems,
@@ -92,9 +96,14 @@ class BackupNotifier extends StateNotifier<BackupState> {
   final Ref? _ref;
   final NativeSyncApiOhos _nativeSyncApi;
   Completer<void>? _cancelToken;
+  Completer<void>? _foregroundRunFinished;
   StreamSubscription<TaskStatusUpdate>? _backgroundStatusSubscription;
   StreamSubscription<TaskProgressUpdate>? _backgroundProgressSubscription;
   bool _backgroundEnqueueCompleted = false;
+  String? _pendingRescanUserId;
+  String? _rescanOnNativeDrainUserId;
+  bool _checkingNativeDrain = false;
+  bool _rescanSuspended = false;
 
   final _logger = Logger("BackupNotifier");
   static const String _ohosBackupTitle = '正在上传媒体';
@@ -188,10 +197,12 @@ class BackupNotifier extends StateNotifier<BackupState> {
     } else {
       _ohosUploadProgress[taskId] = progress.clamp(0.0, 1.0);
     }
-    final total = state.totalCount > 0 ? state.totalCount : state.backupCount + state.remainderCount;
+    final total = state.totalCount > 0
+        ? state.totalCount - state.weakMatchedCount
+        : state.backupCount + state.remainderCount - state.weakMatchedCount;
     if (total > 0) {
       final assets = _ohosUploadProgress.values.fold(state.backupCount.toDouble(), (sum, value) => sum + value);
-      final percent = (assets * 100 / total).clamp(0.0, state.remainderCount > 0 ? 99.0 : 100.0);
+      final percent = (assets * 100 / total).clamp(0.0, state.remainderCount > state.weakMatchedCount ? 99.0 : 100.0);
       unawaited(
         _nativeSyncApi
             .updateBackgroundTransferProgress(percent, _ohosBackupTitle, filename)
@@ -273,6 +284,34 @@ class BackupNotifier extends StateNotifier<BackupState> {
         unawaited(Future<void>.delayed(const Duration(milliseconds: 300), _stopOhosBackgroundTransfer));
       }
     }
+    if (isBackup && update.status.isFinalState && _rescanOnNativeDrainUserId != null) {
+      unawaited(_rescanAfterNativeQueueDrain());
+    }
+  }
+
+  Future<void> _rescanAfterNativeQueueDrain() async {
+    if (_checkingNativeDrain) {
+      return;
+    }
+    _checkingNativeDrain = true;
+    try {
+      // Native status callbacks can arrive before the task disappears from
+      // the downloader's active-task list.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final userId = _rescanOnNativeDrainUserId;
+      if (userId == null || !_canRescan(userId)) {
+        return;
+      }
+      if ((await _getActiveBackupTasks()).isNotEmpty || _backgroundUploadService.hasPendingLivePhotos) {
+        return;
+      }
+      _rescanOnNativeDrainUserId = null;
+      await requestRescanAfterSync(userId);
+    } catch (error, stack) {
+      _logger.warning('Could not recheck backup after native queue drained', error, stack);
+    } finally {
+      _checkingNativeDrain = false;
+    }
   }
 
   void _handleBackgroundTaskProgressUpdate(TaskProgressUpdate update) {
@@ -343,6 +382,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
       return;
     }
     final counts = await _foregroundUploadService.getBackupCounts(userId);
+    final weakCounts = await _foregroundUploadService.getWeakMatchedCounts(userId);
     if (!mounted) {
       _logger.warning("Skip getBackupStatus (post-call): notifier disposed");
       return;
@@ -353,6 +393,8 @@ class BackupNotifier extends StateNotifier<BackupState> {
       backupCount: counts.total - counts.remainder,
       remainderCount: counts.remainder,
       processingCount: counts.processing,
+      weakMatchedCount: weakCounts.matched,
+      weakMatchedProcessingCount: weakCounts.processing,
     );
   }
 
@@ -368,8 +410,15 @@ class BackupNotifier extends StateNotifier<BackupState> {
     state = state.copyWith(isSyncing: isSyncing);
   }
 
-  Future<void> startForegroundBackup(String userId) async {
-    if (_cancelToken != null && !_cancelToken!.isCompleted) {
+  Future<void> startForegroundBackup(String userId, {bool remoteSyncComplete = false}) =>
+      _startForegroundBackup(userId, remoteSyncComplete: remoteSyncComplete);
+
+  Future<void> _startForegroundBackup(
+    String userId, {
+    required bool remoteSyncComplete,
+    bool recheckAfterNativeTasks = false,
+  }) async {
+    if (_foregroundRunFinished != null) {
       _logger.info("Skip startForegroundBackup: backup is already starting or running");
       return;
     }
@@ -379,19 +428,78 @@ class BackupNotifier extends StateNotifier<BackupState> {
 
     // A pause during the recount below nulls _cancelToken, so the run keeps its own reference.
     final cancelToken = Completer<void>();
+    final runFinished = Completer<void>();
     _cancelToken = cancelToken;
+    _foregroundRunFinished = runFinished;
 
     try {
-      await _withOhosUploadLock(() => _uploadForeground(userId, cancelToken), cancelToken);
+      await _withOhosUploadLock(
+        () => _uploadForeground(userId, cancelToken, remoteSyncComplete, recheckAfterNativeTasks),
+        cancelToken,
+      );
     } finally {
-      if (identical(_cancelToken, cancelToken)) {
+      final ownsSlot = identical(_cancelToken, cancelToken);
+      if (ownsSlot) {
         _cancelToken = null;
       }
       await _stopOhosBackgroundTransfer();
+      if (identical(_foregroundRunFinished, runFinished)) {
+        _foregroundRunFinished = null;
+        final pendingUserId = _pendingRescanUserId;
+        _pendingRescanUserId = null;
+        if (pendingUserId != null && _canRescan(pendingUserId)) {
+          unawaited(_startForegroundBackup(pendingUserId, remoteSyncComplete: true, recheckAfterNativeTasks: true));
+        }
+      }
+      runFinished.complete();
     }
   }
 
-  Future<void> _uploadForeground(String userId, Completer<void> cancelToken) async {
+  bool _canRescan(String userId) {
+    if (!mounted || _rescanSuspended) {
+      return false;
+    }
+    final ref = _ref;
+    if (ref == null) {
+      return true;
+    }
+    if (ref.read(currentUserProvider)?.id != userId || !ref.read(appConfigProvider).backup.enabled) {
+      return false;
+    }
+    final lifecycle = SchedulerBinding.instance.lifecycleState;
+    return CurrentPlatform.isOhos ||
+        lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
+  }
+
+  void suspendRescansForSettingsChange() {
+    _rescanSuspended = true;
+    _pendingRescanUserId = null;
+    _rescanOnNativeDrainUserId = null;
+  }
+
+  void resumeRescansAfterSettingsChange() => _rescanSuspended = false;
+
+  /// Called after a complete remote sync or a matching-setting change.
+  /// If a backup is already running, re-evaluate once it finishes.
+  Future<void> requestRescanAfterSync(String userId) async {
+    if (!_canRescan(userId)) {
+      return;
+    }
+    if (_foregroundRunFinished != null) {
+      _pendingRescanUserId = userId;
+      return;
+    }
+    await _startForegroundBackup(userId, remoteSyncComplete: true, recheckAfterNativeTasks: true);
+  }
+
+  Future<void> _uploadForeground(
+    String userId,
+    Completer<void> cancelToken,
+    bool remoteSyncComplete,
+    bool recheckAfterNativeTasks,
+  ) async {
     // TODO: Once the tmp cleanup is fixed, revert this and handle it differently.
     // Since we clean up tmp files whenever a foreground upload starts, we need to cancel ongoing background uploads.
     if (CurrentPlatform.isIOS) {
@@ -405,12 +513,26 @@ class BackupNotifier extends StateNotifier<BackupState> {
       return;
     }
     if (CurrentPlatform.isOhos || Platform.isIOS) {
+      final externalMatching = await _backgroundUploadService.externalVideoMatchingEnabled();
+      if (externalMatching) {
+        if (!remoteSyncComplete) {
+          await _backgroundUploadService.cancelQueuedVideoTasks();
+          _logger.warning('Remote sync is incomplete; deferring video backup');
+          return;
+        }
+        await _backgroundUploadService.cancelWeakMatchedVideoTasks(userId);
+      }
       await _startOhosBackgroundTransfer();
       final tasks = await _getActiveBackupTasks();
       if (cancelToken.isCompleted || !mounted) {
         return;
       }
       if (tasks.isNotEmpty) {
+        if (externalMatching || recheckAfterNativeTasks) {
+          _rescanOnNativeDrainUserId = userId;
+          // Also handle a queue that empties between the read and resume.
+          unawaited(_rescanAfterNativeQueueDrain());
+        }
         _backgroundEnqueueCompleted = true;
         _logger.info("Skip startForegroundBackup: resumed existing background upload tasks");
         return _backgroundUploadService.resume();
@@ -420,6 +542,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
     return _foregroundUploadService.uploadCandidates(
       userId,
       cancelToken,
+      remoteSyncComplete: remoteSyncComplete,
       callbacks: UploadCallbacks(
         onProgress: _handleForegroundBackupProgress,
         onSuccess: _handleForegroundBackupSuccess,
@@ -430,6 +553,8 @@ class BackupNotifier extends StateNotifier<BackupState> {
   }
 
   Future<void> stopForegroundBackup({String reason = "backup stopped"}) async {
+    _pendingRescanUserId = null;
+    _rescanOnNativeDrainUserId = null;
     if (_cancelToken != null) {
       _logger.info("Foreground backup cancelled: $reason");
     }
@@ -442,6 +567,9 @@ class BackupNotifier extends StateNotifier<BackupState> {
     state = state.copyWith(uploadItems: {}, iCloudDownloadProgress: {});
     unawaited(_stopOhosBackgroundTransfer());
   }
+
+  /// Wait for the cancelled upload loop to release its slot before restarting.
+  Future<void> waitForForegroundBackupToStop() async => _foregroundRunFinished?.future;
 
   void _handleICloudProgress(String localAssetId, double progress) {
     state = state.copyWith(iCloudDownloadProgress: {...state.iCloudDownloadProgress, localAssetId: progress});
@@ -541,7 +669,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
 
   Future<void> startBackupWithURLSession(String userId, Future<bool> remoteSync, [Completer<void>? cancellation]) =>
       _withOhosUploadLock(() async {
-        await _resumeOrEnqueueBackup(userId, remoteSync);
+        await _resumeOrEnqueueBackup(userId, remoteSync, cancellation);
         if (CurrentPlatform.isOhos && cancellation != null) {
           // The transfer runs in this process. A Live Photo completion can enqueue its still image.
           while (mounted && !cancellation.isCompleted) {
@@ -555,27 +683,65 @@ class BackupNotifier extends StateNotifier<BackupState> {
         }
       });
 
-  Future<void> _resumeOrEnqueueBackup(String userId, Future<bool> remoteSync) async {
-    if (!mounted) {
+  Future<void> _resumeOrEnqueueBackup(String userId, Future<bool> remoteSync, Completer<void>? cancellation) async {
+    bool shouldStop() => !mounted || cancellation?.isCompleted == true;
+    if (shouldStop()) {
       _logger.warning("Skip handleBackupResume (pre-call): notifier disposed");
       return;
     }
     _logger.info("Start background backup sequence");
     state = state.copyWith(error: BackupError.none);
+    var syncCompleted = false;
+    if (await _backgroundUploadService.externalVideoMatchingEnabled()) {
+      // The cached match set may be stale until this sync finishes. Defer all
+      // queued videos while it is pending; the post-sync candidate query can
+      // restore those that do not match. Do not interrupt an ongoing upload
+      // when the sync has already completed successfully.
+      bool? syncResult;
+      final observedSync = remoteSync.then(
+        (result) => syncResult = result,
+        onError: (Object error, StackTrace stack) {
+          _logger.warning('Remote sync failed before video backup', error, stack);
+          syncResult = false;
+          return false;
+        },
+      );
+      // Allow an already-completed sync future to publish its result before
+      // deciding whether queued videos need to be deferred.
+      await Future<void>.value();
+      if (shouldStop()) {
+        return;
+      }
+      if (syncResult != true) {
+        await _backgroundUploadService.cancelQueuedVideoTasks();
+      }
+      if (shouldStop()) {
+        return;
+      }
+      syncCompleted = await observedSync;
+      if (!syncCompleted || shouldStop()) {
+        _logger.warning('Remote sync did not complete; deferring queued video backup');
+        return;
+      }
+      await _backgroundUploadService.cancelWeakMatchedVideoTasks(userId);
+    }
+    if (shouldStop()) {
+      return;
+    }
     final tasks = await _getActiveBackupTasks(includeLivePhotos: CurrentPlatform.isOhos);
-    if (!mounted) {
+    if (shouldStop()) {
       _logger.warning("Skip handleBackupResume (post-call): notifier disposed");
       return;
     }
     _logger.info("Found ${tasks.length} pending tasks");
 
     if (tasks.isEmpty) {
-      if (!await remoteSync || !mounted) {
+      if ((!syncCompleted && !await remoteSync) || shouldStop()) {
         _logger.warning("Remote sync did not complete successfully, skipping new upload");
         return;
       }
       _logger.info("No pending tasks, starting new upload");
-      return _backgroundUploadService.uploadBackupCandidates(userId);
+      return _backgroundUploadService.uploadBackupCandidates(userId, remoteSyncComplete: true);
     }
 
     _logger.info("Resuming upload ${tasks.length} assets");

@@ -5,14 +5,20 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' hide Store;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
+import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/providers/background_sync.provider.dart';
+import 'package:immich_mobile/providers/backup/backup.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/readonly_mode.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
+import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/repositories/permission.repository.dart';
 import 'package:immich_mobile/services/app_settings.service.dart';
+import 'package:immich_mobile/services/background_upload.service.dart';
 import 'package:immich_mobile/utils/bytes_units.dart';
 import 'package:immich_mobile/utils/hooks/app_settings_update_hook.dart';
 import 'package:immich_mobile/widgets/settings/custom_proxy_headers_settings/custom_proxy_headers_settings.dart';
@@ -26,6 +32,8 @@ class AdvancedSettings extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final advancedTroubleshooting = useAppSettingsState(AppSettingsEnum.advancedTroubleshooting);
+    final externalVideoTimelineMatch = useState(Store.get(StoreKey.externalVideoTimelineMatch, false));
+    final updatingExternalVideoMatch = useState(false);
     final manageLocalMediaAndroid = useAppSettingsState(AppSettingsEnum.manageLocalMediaAndroid);
     final isManageMediaSupported = useState(false);
     final manageMediaAndroidPermission = useState(false);
@@ -70,6 +78,60 @@ class AdvancedSettings extends HookConsumerWidget {
         valueNotifier: advancedTroubleshooting,
         title: context.t.advanced_settings_troubleshooting_title,
         subtitle: context.t.advanced_settings_troubleshooting_subtitle,
+      ),
+      SettingsSwitchListTile(
+        valueNotifier: externalVideoTimelineMatch,
+        enabled: !updatingExternalVideoMatch.value,
+        title: context.t.advanced_settings_external_video_match_title,
+        subtitle: context.t.advanced_settings_external_video_match_subtitle,
+        onChanged: (value) async {
+          updatingExternalVideoMatch.value = true;
+          final backup = ref.read(backupProvider.notifier);
+          var rescansSuspended = false;
+          try {
+            final user = ref.read(currentUserProvider);
+            final backupEnabled = ref.read(settingsProvider).appConfig.backup.enabled;
+            final backgroundUpload = ref.read(backgroundUploadServiceProvider);
+            final backgroundSync = ref.read(backgroundSyncProvider);
+            if (user != null && backupEnabled) {
+              backup.suspendRescansForSettingsChange();
+              rescansSuspended = true;
+              await backup.stopForegroundBackup(reason: 'external video matching changed');
+              await backup.waitForForegroundBackupToStop();
+            }
+            await Store.put(StoreKey.externalVideoTimelineMatch, value);
+            if (user == null) {
+              return;
+            }
+            await backup.getBackupStatus(user.id);
+            if (!backupEnabled) {
+              return;
+            }
+            if (value) {
+              await backgroundUpload.cancelQueuedVideoTasks();
+            }
+            final synced = await backgroundSync.syncRemote();
+            backup.resumeRescansAfterSettingsChange();
+            rescansSuspended = false;
+            if (synced && backup.mounted && Store.tryGet(StoreKey.currentUser)?.id == user.id) {
+              await backup.getBackupStatus(user.id);
+              await backup.requestRescanAfterSync(user.id);
+            }
+          } catch (error, stack) {
+            Logger('AdvancedSettings').warning('Could not update external video matching', error, stack);
+            if (context.mounted) {
+              externalVideoTimelineMatch.value = Store.get(StoreKey.externalVideoTimelineMatch, false);
+              context.scaffoldMessenger.showSnackBar(SnackBar(content: Text(context.t.error_title)));
+            }
+          } finally {
+            if (rescansSuspended && backup.mounted) {
+              backup.resumeRescansAfterSettingsChange();
+            }
+            if (context.mounted) {
+              updatingExternalVideoMatch.value = false;
+            }
+          }
+        },
       ),
       if (isManageMediaSupported.value)
         Column(

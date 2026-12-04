@@ -104,6 +104,7 @@ enum StoreKey<T> {
   ohosFeatureMessageSeenBuild<String>._(1018),
   ohosLivePhotoHintSeenBuild<String>._(1019),
   ohosLivePhotoHintDisabled<bool>._(1020),
+  externalVideoTimelineMatch<bool>._(1021),
 
   // Legacy keys that have been migrated to the new metadata store
   legacyBackupRequireCharging<bool>._(7),

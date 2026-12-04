@@ -35,6 +35,7 @@ import { AssetFileTable } from 'src/schema/tables/asset-file.table.js';
 import { AssetJobStatusTable } from 'src/schema/tables/asset-job-status.table.js';
 import { AssetMetadataTable } from 'src/schema/tables/asset-metadata.table.js';
 import { AssetTable } from 'src/schema/tables/asset.table.js';
+import type { ExternalDuplicateReparseItem } from 'src/types.js';
 import { hashAssetPath } from 'src/utils/checksum.js';
 import {
   anyUuid,
@@ -57,6 +58,10 @@ import {
   withTagId,
   withTags,
 } from 'src/utils/database.js';
+import {
+  completeExternalDuplicateReparse,
+  repairExternalDuplicatePaths,
+} from 'src/utils/external-library-duplicate-repair.js';
 
 export type AssetStats = Record<AssetType, number>;
 
@@ -742,6 +747,18 @@ export class AssetRepository {
       .orderBy('id')
       .limit(limit)
       .execute();
+  }
+
+  /** Reconcile duplicate external paths without touching original files. */
+  repairExternalDuplicatePaths() {
+    return repairExternalDuplicatePaths(this.db);
+  }
+
+  completeExternalDuplicateReparse(
+    expected: ExternalDuplicateReparseItem,
+    dates: { dateTimeOriginal: Date; localDateTime: Date; timeZone: string | null } | null,
+  ) {
+    return completeExternalDuplicateReparse(this.db, expected, dates);
   }
 
   /** Returns external library assets with content hash that need path hash conversion */

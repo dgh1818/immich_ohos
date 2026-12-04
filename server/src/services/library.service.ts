@@ -60,6 +60,10 @@ export class LibraryService extends BaseService {
     this.watchLibraries = this.lock && watch.enabled;
 
     if (this.lock) {
+      const duplicateRepair = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateRepair);
+      if (!duplicateRepair?.complete) {
+        await this.jobRepository.queue({ name: JobName.LibraryRepairDuplicatePaths });
+      }
       this.cronRepository.create({
         name: CronJob.LibraryScan,
         expression: scan.cronExpression,

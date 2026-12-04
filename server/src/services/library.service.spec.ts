@@ -143,7 +143,8 @@ describe(LibraryService.name, () => {
 
       await sut.onConfigInit({ newConfig: systemConfigStub.libraryContentHashEnabled as SystemConfig });
 
-      expect(mocks.job.queue).not.toHaveBeenCalled();
+      expect(mocks.job.queue).not.toHaveBeenCalledWith({ name: JobName.LibraryBackfillChecksums });
+      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.LibraryRepairDuplicatePaths });
     });
 
     it('should resume the external library checksum backfill from its checkpoint', async () => {

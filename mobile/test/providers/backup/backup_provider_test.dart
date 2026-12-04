@@ -31,6 +31,10 @@ void main() {
     backgroundUploadService = MockBackgroundUploadService();
     when(() => backgroundUploadService.taskStatusStream).thenAnswer((_) => const Stream.empty());
     when(() => backgroundUploadService.taskProgressStream).thenAnswer((_) => const Stream.empty());
+    when(() => backgroundUploadService.externalVideoMatchingEnabled()).thenAnswer((_) async => false);
+    when(
+      () => foregroundUploadService.getWeakMatchedCounts(any()),
+    ).thenAnswer((_) async => (matched: 0, processing: 0));
     notifier = BackupNotifier(foregroundUploadService, backgroundUploadService, UploadSpeedManager());
     addTearDown(() {
       if (notifier.mounted) {
@@ -48,9 +52,14 @@ void main() {
   // Drives a backup run so we can grab the onSuccess callback the notifier wires up.
   Future<void Function(String, String)> startAndCaptureOnSuccess() async {
     void Function(String, String)? onSuccess;
-    when(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks'))).thenAnswer((
-      invocation,
-    ) async {
+    when(
+      () => foregroundUploadService.uploadCandidates(
+        any(),
+        any(),
+        callbacks: any(named: 'callbacks'),
+        remoteSyncComplete: any(named: 'remoteSyncComplete'),
+      ),
+    ).thenAnswer((invocation) async {
       onSuccess = (invocation.namedArguments[#callbacks] as UploadCallbacks).onSuccess;
     });
     await notifier.startForegroundBackup('user-1');
@@ -95,9 +104,14 @@ void main() {
 
     mockCounts(total: 2, remainder: 2);
     when(() => backgroundUploadService.getActiveTasks(any())).thenAnswer((_) async => []);
-    when(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks'))).thenAnswer((
-      call,
-    ) async {
+    when(
+      () => foregroundUploadService.uploadCandidates(
+        any(),
+        any(),
+        callbacks: any(named: 'callbacks'),
+        remoteSyncComplete: any(named: 'remoteSyncComplete'),
+      ),
+    ).thenAnswer((call) async {
       await worker.startBackupWithURLSession('user-1', Future.value(true));
       final callbacks = call.namedArguments[#callbacks] as UploadCallbacks;
       callbacks.onProgress!('a', 'a.jpg', 80, 100);
@@ -114,9 +128,216 @@ void main() {
     when(() => backgroundUploadService.resume()).thenAnswer((_) async {});
     await worker.startBackupWithURLSession('user-1', Future.value(true));
     verify(() => backgroundUploadService.resume()).called(1);
-    verifyNever(() => backgroundUploadService.uploadBackupCandidates(any()));
+    verifyNever(
+      () => backgroundUploadService.uploadBackupCandidates(any(), remoteSyncComplete: any(named: 'remoteSyncComplete')),
+    );
     expect(transferStarts, 1);
     expect(locked, isFalse);
+  });
+
+  test('pending sync defers every queued video before considering refreshed matches', () async {
+    final remoteSync = Completer<bool>();
+    final cancel = Completer<void>();
+    when(() => backgroundUploadService.externalVideoMatchingEnabled()).thenAnswer((_) async => true);
+    when(() => backgroundUploadService.cancelQueuedVideoTasks()).thenAnswer((_) => cancel.future);
+    when(() => backgroundUploadService.cancelWeakMatchedVideoTasks('user-1')).thenAnswer((_) async {});
+    when(() => backgroundUploadService.getActiveTasks(kBackupGroup)).thenAnswer((_) async => []);
+    when(
+      () => backgroundUploadService.uploadBackupCandidates('user-1', remoteSyncComplete: true),
+    ).thenAnswer((_) async {});
+
+    final backup = notifier.startBackupWithURLSession('user-1', remoteSync.future);
+    await pumpEventQueue();
+    verify(() => backgroundUploadService.cancelQueuedVideoTasks()).called(1);
+    verifyNever(() => backgroundUploadService.cancelWeakMatchedVideoTasks(any()));
+    verifyNever(() => backgroundUploadService.resume());
+
+    // Even if synchronization finishes first, uploads cannot resume until the
+    // cancellation request itself has finished.
+    remoteSync.complete(true);
+    await pumpEventQueue();
+    verifyNever(() => backgroundUploadService.uploadBackupCandidates(any(), remoteSyncComplete: true));
+    cancel.complete();
+    await backup;
+    verify(() => backgroundUploadService.cancelWeakMatchedVideoTasks('user-1')).called(1);
+    verify(() => backgroundUploadService.uploadBackupCandidates('user-1', remoteSyncComplete: true)).called(1);
+  });
+
+  test('failed sync keeps canceled videos eligible for a later backup', () async {
+    final remoteSync = Completer<bool>();
+    when(() => backgroundUploadService.externalVideoMatchingEnabled()).thenAnswer((_) async => true);
+    when(() => backgroundUploadService.cancelQueuedVideoTasks()).thenAnswer((_) async {});
+
+    final backup = notifier.startBackupWithURLSession('user-1', remoteSync.future);
+    await pumpEventQueue();
+    verify(() => backgroundUploadService.cancelQueuedVideoTasks()).called(1);
+    remoteSync.complete(false);
+    await backup;
+    verifyNever(() => backgroundUploadService.cancelWeakMatchedVideoTasks(any()));
+    verifyNever(() => backgroundUploadService.resume());
+    verifyNever(() => backgroundUploadService.uploadBackupCandidates(any(), remoteSyncComplete: true));
+
+    when(() => backgroundUploadService.cancelWeakMatchedVideoTasks('user-1')).thenAnswer((_) async {});
+    when(() => backgroundUploadService.getActiveTasks(kBackupGroup)).thenAnswer((_) async => []);
+    when(
+      () => backgroundUploadService.uploadBackupCandidates('user-1', remoteSyncComplete: true),
+    ).thenAnswer((_) async {});
+    await notifier.startBackupWithURLSession('user-1', Future.value(true));
+    verify(() => backgroundUploadService.uploadBackupCandidates('user-1', remoteSyncComplete: true)).called(1);
+  });
+
+  test('worker timeout during video cancellation never starts a new batch', () async {
+    final remoteSync = Completer<bool>();
+    final cancellation = Completer<void>();
+    final cancelVideos = Completer<void>();
+    when(() => backgroundUploadService.externalVideoMatchingEnabled()).thenAnswer((_) async => true);
+    when(() => backgroundUploadService.cancelQueuedVideoTasks()).thenAnswer((_) => cancelVideos.future);
+
+    final backup = notifier.startBackupWithURLSession('user-1', remoteSync.future, cancellation);
+    await pumpEventQueue();
+    verify(() => backgroundUploadService.cancelQueuedVideoTasks()).called(1);
+    remoteSync.complete(true);
+    cancellation.complete();
+    cancelVideos.complete();
+    await backup;
+    verifyNever(() => backgroundUploadService.cancelWeakMatchedVideoTasks(any()));
+    verifyNever(() => backgroundUploadService.getActiveTasks(any()));
+    verifyNever(() => backgroundUploadService.resume());
+    verifyNever(() => backgroundUploadService.uploadBackupCandidates(any(), remoteSyncComplete: true));
+  });
+
+  test('already completed sync preserves unmatched long-running video tasks', () async {
+    final video = UploadTask(
+      taskId: 'video-1',
+      url: 'https://example.invalid',
+      filename: 'video.mp4',
+      group: kBackupGroup,
+    );
+    when(() => backgroundUploadService.externalVideoMatchingEnabled()).thenAnswer((_) async => true);
+    when(() => backgroundUploadService.cancelWeakMatchedVideoTasks('user-1')).thenAnswer((_) async {});
+    when(() => backgroundUploadService.getActiveTasks(kBackupGroup)).thenAnswer((_) async => [video]);
+    when(() => backgroundUploadService.resume()).thenAnswer((_) async {});
+
+    await notifier.startBackupWithURLSession('user-1', Future.value(true));
+    verifyNever(() => backgroundUploadService.cancelQueuedVideoTasks());
+    verify(() => backgroundUploadService.cancelWeakMatchedVideoTasks('user-1')).called(1);
+    verify(() => backgroundUploadService.resume()).called(1);
+  });
+
+  test('a rescan waits for the cancelled foreground run to finish', () async {
+    mockCounts(total: 1, remainder: 1);
+    final firstRunReleased = Completer<void>();
+    var runs = 0;
+    when(
+      () => foregroundUploadService.uploadCandidates(
+        any(),
+        any(),
+        callbacks: any(named: 'callbacks'),
+        remoteSyncComplete: any(named: 'remoteSyncComplete'),
+      ),
+    ).thenAnswer((_) async {
+      runs++;
+      if (runs == 1) {
+        await firstRunReleased.future;
+      }
+    });
+
+    final firstRun = notifier.startForegroundBackup('user-1', remoteSyncComplete: true);
+    await pumpEventQueue();
+    await notifier.stopForegroundBackup();
+    var stopped = false;
+    final waitForStop = notifier.waitForForegroundBackupToStop().then((_) => stopped = true);
+    await notifier.requestRescanAfterSync('user-1');
+    expect(runs, 1);
+    expect(stopped, isFalse);
+    firstRunReleased.complete();
+    await firstRun;
+    await waitForStop;
+    await pumpEventQueue();
+    expect(runs, 2);
+  });
+
+  test('settings changes suspend automatic rescans until reconfiguration finishes', () async {
+    mockCounts(total: 1, remainder: 1);
+    final release = Completer<void>();
+    var runs = 0;
+    when(
+      () => foregroundUploadService.uploadCandidates(
+        any(),
+        any(),
+        callbacks: any(named: 'callbacks'),
+        remoteSyncComplete: any(named: 'remoteSyncComplete'),
+      ),
+    ).thenAnswer((_) async {
+      runs++;
+      if (runs == 1) {
+        await release.future;
+      }
+    });
+    final initial = notifier.startForegroundBackup('user-1', remoteSyncComplete: true);
+    await pumpEventQueue();
+    notifier.suspendRescansForSettingsChange();
+    await notifier.stopForegroundBackup();
+    await notifier.requestRescanAfterSync('user-1');
+    release.complete();
+    await initial;
+    expect(runs, 1);
+    notifier.resumeRescansAfterSettingsChange();
+    await notifier.requestRescanAfterSync('user-1');
+    expect(runs, 2);
+  });
+
+  test('a rescan after disabling matching waits for an existing native queue to drain', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    void mockNative(String method, List<Object?> Function(Object?) reply) {
+      final channel = BasicMessageChannel<Object?>(
+        'dev.flutter.pigeon.immich_mobile.$method',
+        const StandardMessageCodec(),
+      );
+      messenger.setMockDecodedMessageHandler(channel, (args) async => reply(args));
+      addTearDown(() => messenger.setMockDecodedMessageHandler(channel, null));
+    }
+
+    mockNative('BackgroundWorkerLockApi.lock.backupUpload', (_) => [null]);
+    mockNative('BackgroundWorkerLockApi.unlock.backupUpload', (_) => [null]);
+    mockNative('NativeSyncApiOhos.startBackgroundTransfer', (_) => [1]);
+    mockNative('NativeSyncApiOhos.stopBackgroundTransfer', (_) => [null]);
+    mockCounts(total: 2, remainder: 2);
+    var active = true;
+    final task = UploadTask(
+      taskId: 'photo',
+      url: 'https://example.invalid',
+      filename: 'photo.jpg',
+      group: kBackupGroup,
+    );
+    when(() => backgroundUploadService.getActiveTasks(kBackupGroup)).thenAnswer((_) async => active ? [task] : []);
+    when(() => backgroundUploadService.getActiveTasks(kBackupLivePhotoGroup)).thenAnswer((_) async => []);
+    when(() => backgroundUploadService.hasPendingLivePhotos).thenReturn(false);
+    when(() => backgroundUploadService.resume()).thenAnswer((_) async {
+      active = false;
+    });
+    final retried = Completer<void>();
+    when(
+      () => foregroundUploadService.uploadCandidates(
+        any(),
+        any(),
+        callbacks: any(named: 'callbacks'),
+        remoteSyncComplete: any(named: 'remoteSyncComplete'),
+      ),
+    ).thenAnswer((_) async => retried.complete());
+
+    await notifier.requestRescanAfterSync('user-1');
+    await retried.future.timeout(const Duration(seconds: 3));
+    verify(
+      () => foregroundUploadService.uploadCandidates(
+        'user-1',
+        any(),
+        callbacks: any(named: 'callbacks'),
+        remoteSyncComplete: true,
+      ),
+    ).called(1);
   });
 
   group('foreground backup counts', () {
@@ -145,7 +366,7 @@ void main() {
       firstRun('asset-1', 'remote-1');
       expect(notifier.state.remainderCount, 0);
 
-      notifier.stopForegroundBackup(reason: "test");
+      await notifier.stopForegroundBackup(reason: "test");
 
       final resumedRun = await startAndCaptureOnSuccess();
       expect(notifier.state.remainderCount, 1);
@@ -174,17 +395,34 @@ void main() {
       final cancel = Completer<int>();
       when(() => backgroundUploadService.cancel()).thenAnswer((_) => cancel.future);
       when(
-        () => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks')),
+        () => foregroundUploadService.uploadCandidates(
+          any(),
+          any(),
+          callbacks: any(named: 'callbacks'),
+          remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        ),
       ).thenAnswer((_) async {});
 
       final backup = notifier.startForegroundBackup('user-1');
       await pumpEventQueue();
-      verifyNever(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks')));
+      verifyNever(
+        () => foregroundUploadService.uploadCandidates(
+          any(),
+          any(),
+          callbacks: any(named: 'callbacks'),
+          remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        ),
+      );
 
       cancel.complete(0);
       await backup;
       verify(
-        () => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks')),
+        () => foregroundUploadService.uploadCandidates(
+          any(),
+          any(),
+          callbacks: any(named: 'callbacks'),
+          remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        ),
       ).called(1);
     });
 

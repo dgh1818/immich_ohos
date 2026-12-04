@@ -16,6 +16,7 @@ import {
   JobStatus,
   SourceType,
   StorageFolder,
+  SystemMetadataKey,
 } from 'src/enum.js';
 import { ImmichTags } from 'src/repositories/metadata.repository.js';
 import { MetadataService, firstDateTime } from 'src/services/metadata.service.js';
@@ -165,6 +166,119 @@ describe(MetadataService.name, () => {
           data: { id: asset.id },
         },
       ]);
+    });
+  });
+
+  describe('duplicate date repair', () => {
+    const time = new Date('2025-01-01T10:00:00.000Z');
+    const stats = { size: 1234, mtime: time, mtimeMs: time.valueOf(), birthtimeMs: time.valueOf() } as Stats;
+
+    it('re-reads dates without scanning video packets and completes the durable item', async () => {
+      const asset = AssetFactory.create({ type: AssetType.Video, originalPath: '/photos/test.mp4' });
+      const expected = {
+        id: asset.id,
+        originalPath: asset.originalPath,
+        fileCreatedAt: time.toISOString(),
+        localDateTime: time.toISOString(),
+        dateTimeOriginal: time.toISOString(),
+        timeZone: 'UTC+0',
+      };
+      mocks.systemMetadata.get.mockResolvedValueOnce({ pending: [expected] }).mockResolvedValueOnce({ pending: [] });
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.metadata.readTags
+        .mockReset()
+        .mockResolvedValue({ CreateDate: ExifDateTime.fromEXIF('2025:01:01 10:00:00Z')! });
+      mocks.media.probe.mockResolvedValue(videoInfoStub.videoStreamH264);
+      mocks.storage.stat.mockResolvedValue(stats);
+      mocks.asset.completeExternalDuplicateReparse.mockResolvedValue('updated');
+
+      await expect(sut.handleExternalDuplicateDates({ id: asset.id })).resolves.toBe(JobStatus.Success);
+      expect(mocks.systemMetadata.get).toHaveBeenCalledWith(SystemMetadataKey.ExternalLibraryDuplicateReparse);
+      expect(mocks.metadata.readTags).toHaveBeenCalledWith(asset.originalPath, true);
+      expect(mocks.media.probePackets).not.toHaveBeenCalled();
+      expect(mocks.asset.completeExternalDuplicateReparse).toHaveBeenCalledWith(
+        expected,
+        expect.objectContaining({ dateTimeOriginal: time }),
+      );
+    });
+
+    it('leaves the item pending when the file has no usable capture date', async () => {
+      const asset = AssetFactory.create({ type: AssetType.Video, originalPath: '/photos/test.mp4' });
+      const expected = {
+        id: asset.id,
+        originalPath: asset.originalPath,
+        fileCreatedAt: time.toISOString(),
+        localDateTime: time.toISOString(),
+        dateTimeOriginal: time.toISOString(),
+        timeZone: 'UTC+0',
+      };
+      mocks.systemMetadata.get.mockResolvedValue({ pending: [expected] });
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.metadata.readTags.mockReset().mockResolvedValue({});
+      mocks.media.probe.mockResolvedValue(videoInfoStub.videoStreamH264);
+      mocks.storage.stat.mockResolvedValue(stats);
+      await expect(sut.handleExternalDuplicateDates({ id: asset.id })).rejects.toThrow('Could not reliably re-read');
+      expect(mocks.asset.completeExternalDuplicateReparse).not.toHaveBeenCalled();
+      expect(mocks.media.probePackets).not.toHaveBeenCalled();
+    });
+
+    it('never writes a fabricated date when the asset is missing', async () => {
+      const expected = {
+        id: factory.uuid(),
+        originalPath: '/photos/missing.mp4',
+        fileCreatedAt: time.toISOString(),
+        localDateTime: time.toISOString(),
+        dateTimeOriginal: time.toISOString(),
+        timeZone: 'UTC+0',
+      };
+      mocks.systemMetadata.get.mockResolvedValueOnce({ pending: [expected] }).mockResolvedValueOnce({ pending: [] });
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(undefined);
+
+      await expect(sut.handleExternalDuplicateDates({ id: expected.id })).resolves.toBe(JobStatus.Skipped);
+      expect(mocks.asset.completeExternalDuplicateReparse).toHaveBeenCalledWith(expected, null);
+    });
+
+    it('rotates retry candidates when one file stays unavailable', async () => {
+      const pending = ['a', 'b'].map((id) => ({
+        id,
+        originalPath: `/photos/${id}.jpg`,
+        fileCreatedAt: time.toISOString(),
+        localDateTime: time.toISOString(),
+        dateTimeOriginal: time.toISOString(),
+        timeZone: 'UTC+0',
+      }));
+      mocks.systemMetadata.get.mockResolvedValue({ pending });
+
+      await sut['queueExternalDuplicateReparse']();
+      await sut['queueExternalDuplicateReparse']();
+
+      expect(mocks.job.queue).toHaveBeenNthCalledWith(1, {
+        name: JobName.AssetRepairExternalDuplicateDates,
+        data: { id: 'a' },
+      });
+      expect(mocks.job.queue).toHaveBeenNthCalledWith(2, {
+        name: JobName.AssetRepairExternalDuplicateDates,
+        data: { id: 'b' },
+      });
+    });
+
+    it('retries if an existing sidecar cannot be read', async () => {
+      const asset = AssetFactory.from().file({ type: AssetFileType.Sidecar }).build();
+      const expected = {
+        id: asset.id,
+        originalPath: asset.originalPath,
+        fileCreatedAt: time.toISOString(),
+        localDateTime: time.toISOString(),
+        dateTimeOriginal: time.toISOString(),
+        timeZone: 'UTC+0',
+      };
+      mocks.systemMetadata.get.mockResolvedValue({ pending: [expected] });
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.storage.stat.mockResolvedValue(stats);
+      mocks.metadata.readTags.mockReset().mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('sidecar offline'));
+
+      await expect(sut.handleExternalDuplicateDates({ id: asset.id })).rejects.toThrow('sidecar offline');
+      expect(mocks.asset.completeExternalDuplicateReparse).not.toHaveBeenCalled();
     });
   });
 

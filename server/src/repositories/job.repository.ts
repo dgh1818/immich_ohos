@@ -269,6 +269,15 @@ export class JobRepository {
           jobId: `${JobName.LibraryBackfillChecksums}/${encodeURIComponent(item.data.backfillId)}/${item.data.afterId ?? 'start'}`,
         };
       }
+      case JobName.LibraryRepairDuplicatePaths: {
+        return { delay: item.data?.delay };
+      }
+      case JobName.LibraryBackfillPathChecksums: {
+        return { delay: item.data?.delay };
+      }
+      case JobName.AssetRepairExternalDuplicateDates: {
+        return { jobId: `external-duplicate-date/${item.data.id}`, delay: 10_000, removeOnFail: true };
+      }
       case JobName.NotifyAlbumUpdate: {
         return {
           jobId: `${item.data.id}/${item.data.recipientId}`,

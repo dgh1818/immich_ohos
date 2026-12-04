@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 
 Future<void> createOhosLivePhotoChecksumTable(GeneratedDatabase db) async {
-  if (!Platform.isOhos) {
+  if (Platform.operatingSystem != 'ohos') {
     return;
   }
   await db.customStatement('''
@@ -36,7 +36,7 @@ Future<void> saveOhosLivePhotoChecksum(
 
 String ohosLivePhotoChecksumMatch(String local, String remote) {
   final exact = '$local.checksum = $remote.checksum';
-  if (!Platform.isOhos) {
+  if (Platform.operatingSystem != 'ohos') {
     return exact;
   }
   return '''

@@ -152,15 +152,83 @@ type OhosLivePhotoRescanAsset = {
 
 @Injectable()
 export class MetadataService extends BaseService {
+  private duplicateReparseTimer?: ReturnType<typeof setInterval>;
+  private duplicateReparseCursor = 0;
+
   @OnEvent({ name: 'AppBootstrap', workers: [ImmichWorker.Microservices] })
   async onBootstrap() {
     this.logger.log('Bootstrapping metadata service');
     await this.init();
+    this.duplicateReparseTimer ??= setInterval(
+      () => {
+        void this.queueExternalDuplicateReparse().catch((error: Error) =>
+          this.logger.warn(`Duplicate date retry: ${error}`),
+        );
+      },
+      5 * 60 * 1000,
+    );
+    this.duplicateReparseTimer.unref();
+    await this.queueExternalDuplicateReparse().catch((error: Error) =>
+      this.logger.warn(`Duplicate date retry: ${error}`),
+    );
   }
 
   @OnEvent({ name: 'AppShutdown' })
   async onShutdown() {
+    if (this.duplicateReparseTimer) {
+      clearInterval(this.duplicateReparseTimer);
+      this.duplicateReparseTimer = undefined;
+    }
     await this.metadataRepository.teardown();
+  }
+
+  private async queueExternalDuplicateReparse() {
+    const state = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateReparse);
+    const pending = state?.pending ?? [];
+    const next = pending[this.duplicateReparseCursor++ % (pending.length || 1)];
+    if (next?.id) {
+      await this.jobRepository.queue({ name: JobName.AssetRepairExternalDuplicateDates, data: { id: next.id } });
+    }
+  }
+
+  @OnJob({ name: JobName.AssetRepairExternalDuplicateDates, queue: QueueName.MetadataExtraction })
+  async handleExternalDuplicateDates({ id }: JobOf<JobName.AssetRepairExternalDuplicateDates>): Promise<JobStatus> {
+    const state = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateReparse);
+    const expected = state?.pending?.find((item) => item.id === id);
+    if (!expected) {
+      return JobStatus.Skipped;
+    }
+    const asset = await this.assetJobRepository.getForMetadataExtraction(id);
+    if (!asset || asset.originalPath !== expected.originalPath) {
+      await this.assetRepository.completeExternalDuplicateReparse(expected, null);
+      await this.queueExternalDuplicateReparse();
+      return JobStatus.Skipped;
+    }
+
+    // Re-read just the container/date tags; do not scan every video packet.
+    const before = await this.storageRepository.stat(asset.originalPath);
+    const { sidecarFile } = getAssetFiles(asset.files);
+    const sidecarBefore = sidecarFile ? await this.storageRepository.stat(sidecarFile.path) : null;
+    const { tags } = await this.getExifTags(asset, true);
+    const after = await this.storageRepository.stat(asset.originalPath);
+    const sidecarAfter = sidecarFile ? await this.storageRepository.stat(sidecarFile.path) : null;
+    if (
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      (sidecarBefore &&
+        sidecarAfter &&
+        (sidecarBefore.size !== sidecarAfter.size || sidecarBefore.mtimeMs !== sidecarAfter.mtimeMs)) ||
+      !firstDateTime(tags)
+    ) {
+      throw new Error(`Could not reliably re-read duplicate asset dates: ${id}`);
+    }
+    const dates = this.getDates(asset, tags, after);
+    const result = await this.assetRepository.completeExternalDuplicateReparse(expected, dates);
+    if (result === 'changed') {
+      this.logger.warn(`Skipped duplicate date repair because the asset or its locked dates changed: ${id}`);
+    }
+    await this.queueExternalDuplicateReparse();
+    return result === 'updated' ? JobStatus.Success : JobStatus.Skipped;
   }
 
   @OnEvent({ name: 'ConfigInit', workers: [ImmichWorker.Microservices] })
@@ -875,7 +943,7 @@ export class MetadataService extends BaseService {
     return { width, height };
   }
 
-  private async getExifTags(asset: { originalPath: string; files: AssetFile[]; type: AssetType }) {
+  private async getExifTags(asset: { originalPath: string; files: AssetFile[]; type: AssetType }, datesOnly = false) {
     const { sidecarFile } = getAssetFiles(asset.files);
     const isVideo = asset.type === AssetType.Video;
     const isGif = asset.originalPath.toLowerCase().endsWith('.gif');
@@ -884,9 +952,15 @@ export class MetadataService extends BaseService {
     const [mediaTags, sidecarTags, videoResult] = await Promise.all([
       // For videos, skip exiftool entirely — ffprobe provides all needed metadata
       // in seconds, avoiding the 120s+ timeout with exiftool -ee on large files.
-      this.metadataRepository.readTags(asset.originalPath),
-      sidecarFile ? this.metadataRepository.readTags(sidecarFile.path) : null,
-      shouldProbe ? this.getVideoTags(asset.originalPath) : null,
+      datesOnly
+        ? this.metadataRepository.readTags(asset.originalPath, true)
+        : this.metadataRepository.readTags(asset.originalPath),
+      sidecarFile
+        ? datesOnly
+          ? this.metadataRepository.readTags(sidecarFile.path, false, true)
+          : this.metadataRepository.readTags(sidecarFile.path)
+        : null,
+      shouldProbe ? this.getVideoTags(asset.originalPath, datesOnly) : null,
     ]);
 
     // prefer dates from sidecar tags
@@ -1452,11 +1526,12 @@ export class MetadataService extends BaseService {
    *
    * Parses QuickTime / ISO 6709 format tags into ImmichTags-compatible fields.
    */
-  private async getVideoTags(originalPath: string) {
+  private async getVideoTags(originalPath: string, datesOnly = false) {
     const { videoStreams, audioStreams, format, formatTags } = await this.mediaRepository.probe(originalPath);
     const video = videoStreams[0];
     const audio = audioStreams[0];
-    const packets = video?.timeBase ? await this.mediaRepository.probePackets(originalPath, video.index) : null;
+    const packets =
+      !datesOnly && video?.timeBase ? await this.mediaRepository.probePackets(originalPath, video.index) : null;
 
     const tags: Partial<ImmichTags> = {};
 

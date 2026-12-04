@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
 import 'package:immich_mobile/data/db/main/table/local/asset.dart';
@@ -10,6 +12,7 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/map.model.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
 import 'package:immich_mobile/domain/services/timeline.service.dart';
+import 'package:immich_mobile/infrastructure/repositories/external_video_pairing.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/map.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/timeline.repository.drift.dart';
 import 'package:intl/intl.dart';
@@ -33,26 +36,81 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
         .map((users) => users..add(userId));
   }
 
-  TimelineQuery main(List<String> userIds, GroupAssetsBy groupBy) => (
-    bucketSource: () => _watchMainBucket(userIds, groupBy: groupBy),
-    assetSource: (offset, count) => _getMainBucketAssets(userIds, offset: offset, count: count),
-    origin: TimelineOrigin.main,
-  );
+  TimelineQuery main(List<String> userIds, GroupAssetsBy groupBy, {String? weakPairOwnerId}) {
+    var weakLocalIdsJson = '[]';
+    final pairVideos = weakPairOwnerId != null && userIds.contains(weakPairOwnerId);
+    var pairingLoaded = !pairVideos;
+    var bucketListeners = 0;
+    Stream<List<Bucket>> pairedBuckets() async* {
+      bucketListeners++;
+      try {
+        yield* _watchWeakExternalVideos(weakPairOwnerId!, userIds).switchMap((localIds) {
+          weakLocalIdsJson = jsonEncode(localIds);
+          pairingLoaded = true;
+          return _watchMainBucket(userIds, groupBy: groupBy, weakLocalIdsJson: weakLocalIdsJson);
+        });
+      } finally {
+        bucketListeners--;
+      }
+    }
 
-  Stream<List<Bucket>> _watchMainBucket(List<String> userIds, {GroupAssetsBy groupBy = GroupAssetsBy.day}) {
+    return (
+      bucketSource: () {
+        if (!pairVideos) {
+          return _watchMainBucket(userIds, groupBy: groupBy, weakLocalIdsJson: weakLocalIdsJson);
+        }
+        return pairedBuckets();
+      },
+      assetSource: (offset, count) async {
+        if (pairVideos && (!pairingLoaded || bucketListeners == 0)) {
+          final localIds = await _watchWeakExternalVideos(weakPairOwnerId, userIds).first;
+          if (!pairingLoaded || bucketListeners == 0) {
+            weakLocalIdsJson = jsonEncode(localIds);
+            pairingLoaded = true;
+          }
+        }
+        return _getMainBucketAssets(userIds, offset: offset, count: count, weakLocalIdsJson: weakLocalIdsJson);
+      },
+      origin: TimelineOrigin.main,
+    );
+  }
+
+  /// Display-only association. Never writes a checksum or local/remote link.
+  /// A filename and duration cannot prove that two files have identical bytes.
+  Stream<List<String>> _watchWeakExternalVideos(String ownerId, List<String> timelineUsers) {
+    return ExternalVideoPairingRepository(_db)
+        .matches(ownerId, timelineUsers: timelineUsers)
+        .watch()
+        .map((rows) => rows.map((row) => row.read<String>('local_id')).toList(growable: false))
+        .distinct(const ListEquality<String>().equals);
+  }
+
+  Stream<List<Bucket>> _watchMainBucket(
+    List<String> userIds, {
+    GroupAssetsBy groupBy = GroupAssetsBy.day,
+    required String weakLocalIdsJson,
+  }) {
     if (groupBy == GroupAssetsBy.none || groupBy == GroupAssetsBy.auto) {
       throw UnsupportedError("$groupBy is not supported for watchMainBucket");
     }
 
-    return _db.mergedAssetDrift.mergedBucket(userIds: userIds, groupBy: groupBy.index).map((row) {
-      final date = row.bucketDate!.truncateDate(groupBy);
-      return TimeBucket(date: date, assetCount: row.assetCount);
-    }).watch();
+    return _db.mergedAssetDrift
+        .mergedBucket(userIds: userIds, groupBy: groupBy.index, weakLocalIdsJson: weakLocalIdsJson)
+        .map((row) {
+          final date = row.bucketDate!.truncateDate(groupBy);
+          return TimeBucket(date: date, assetCount: row.assetCount);
+        })
+        .watch();
   }
 
-  Future<List<BaseAsset>> _getMainBucketAssets(List<String> userIds, {required int offset, required int count}) {
+  Future<List<BaseAsset>> _getMainBucketAssets(
+    List<String> userIds, {
+    required int offset,
+    required int count,
+    required String weakLocalIdsJson,
+  }) {
     return _db.mergedAssetDrift
-        .mergedAsset(userIds: userIds, limit: (_) => Limit(count, offset))
+        .mergedAsset(userIds: userIds, weakLocalIdsJson: weakLocalIdsJson, limit: (_) => Limit(count, offset))
         .map(
           (row) => row.remoteId != null && row.ownerId != null
               ? RemoteAsset(

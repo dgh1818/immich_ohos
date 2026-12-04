@@ -93,7 +93,7 @@ Future<UploadTask> withOhosLivePhotoSidecar(UploadTask task, String mediaPath, S
 }
 
 String? _taskFilePath(Task task, String field) {
-  if (!Platform.isOhos || task is! MultiUploadTask) {
+  if (Platform.operatingSystem != 'ohos' || task is! MultiUploadTask) {
     return null;
   }
   final index = task.fileFields.indexOf(field);

@@ -166,18 +166,50 @@ class BackgroundUploadService {
     return _uploadRepository.getActiveTasks(group);
   }
 
+  Future<bool> externalVideoMatchingEnabled() => _backupRepository.externalVideoMatchingEnabled();
+
+  /// Before a new sync completes, no cached list can safely classify queued
+  /// videos. Defer them and reconsider after the sync; never touch originals.
+  Future<void> cancelQueuedVideoTasks() async {
+    final tasks = await getActiveTasks(kBackupGroup);
+    final ids = await _backupRepository.videoOrUnknownIds(tasks.map((task) => task.taskId));
+    await _cancelVideoTaskIds(ids);
+  }
+
+  Future<void> _cancelVideoTaskIds(Set<String> ids) async {
+    if (ids.isNotEmpty && !await _uploadRepository.cancelTasksWithIds(ids)) {
+      throw StateError('Could not cancel all external video upload tasks');
+    }
+  }
+
+  /// Existing video tasks may predate the setting or the latest remote sync.
+  /// Cancellation only affects downloader tasks, never the source media file.
+  Future<void> cancelWeakMatchedVideoTasks(String userId) async {
+    final matches = await _backupRepository.externalVideoMatches(userId);
+    if (matches.isEmpty) {
+      return;
+    }
+    final tasks = await getActiveTasks(kBackupGroup);
+    final ids = tasks.map((task) => task.taskId).where(matches.contains).toSet();
+    await _cancelVideoTaskIds(ids);
+  }
+
   /// Start background upload using iOS URLSession
   ///
   /// Finds backup candidates, builds upload tasks, and enqueues them
   /// for background processing.
-  Future<void> uploadBackupCandidates(String userId) async {
-    if (!Platform.isOhos ||
+  Future<void> uploadBackupCandidates(String userId, {bool remoteSyncComplete = false}) async {
+    if (Platform.operatingSystem != 'ohos' ||
         ((await getActiveTasks(kBackupGroup)).isEmpty && (await getActiveTasks(kBackupLivePhotoGroup)).isEmpty)) {
       await _storageRepository.clearCache();
     }
     shouldAbortQueuingTasks = false;
 
-    final candidates = await _backupRepository.getCandidates(userId);
+    final candidates = await _backupRepository.getCandidates(
+      userId,
+      applyExternalVideoMatching: true,
+      remoteSyncComplete: remoteSyncComplete,
+    );
     if (candidates.isEmpty) {
       _logger.info("No new backup candidates found, finishing background upload");
       return;
@@ -204,6 +236,19 @@ class BackgroundUploadService {
         await _deleteUploadCopies(task);
       }
       rethrow;
+    }
+
+    // A sync or settings change may have happened while file handles were
+    // prepared. Recheck before handing these tasks to the native queue.
+    if (await _backupRepository.externalVideoMatchingEnabled()) {
+      final suppressed = remoteSyncComplete
+          ? await _backupRepository.externalVideoMatches(userId)
+          : batch.where((asset) => asset.isVideo).map((asset) => asset.id).toSet();
+      final removed = tasks.where((task) => suppressed.contains(task.taskId)).toList();
+      tasks.removeWhere((task) => suppressed.contains(task.taskId));
+      for (final task in removed) {
+        await _deleteUploadCopies(task);
+      }
     }
 
     if (tasks.isNotEmpty && !shouldAbortQueuingTasks) {
@@ -313,7 +358,7 @@ class BackgroundUploadService {
 
   Future<void> _deleteUploadCopies(Task task) async {
     await deleteOhosLivePhotoTaskSidecar(task);
-    if (Platform.isOhos) {
+    if (Platform.operatingSystem == 'ohos') {
       await deleteQueuedEmbeddedLivePhoto(await task.filePath());
     }
   }

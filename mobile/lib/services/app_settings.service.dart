@@ -22,6 +22,7 @@ enum AppSettingsEnum<T> {
   albumThumbnailCacheSize<int>(StoreKey.albumThumbnailCacheSize, 200),
   selectedAlbumSortOrder<int>(StoreKey.selectedAlbumSortOrder, 2),
   advancedTroubleshooting<bool>(StoreKey.advancedTroubleshooting, false),
+  externalVideoTimelineMatch<bool>(StoreKey.externalVideoTimelineMatch, false),
   manageLocalMediaAndroid<bool>(StoreKey.manageLocalMediaAndroid, false),
   logLevel<int>(StoreKey.logLevel, 5), // Level.INFO = 5
   preferRemoteImage<bool>(StoreKey.preferRemoteImage, true),
