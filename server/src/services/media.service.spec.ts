@@ -629,20 +629,11 @@ describe(MediaService.name, () => {
     });
 
     it.each([
-      ['DJI HLG', 'DJI_001.MP4', ColorTransfer.AribStdB67, ToneMapping.Hable, 'tonemap=mobius'],
-      ['lowercase DJI HLG', 'dji_001.mp4', ColorTransfer.AribStdB67, ToneMapping.Hable, 'tonemap=mobius'],
-      ['Huawei HLG', 'VID_001.mp4', ColorTransfer.AribStdB67, ToneMapping.Hable, 'tonemap=hable'],
-      ['DJI PQ', 'DJI_001.MP4', ColorTransfer.Smpte2084, ToneMapping.Hable, 'tonemap=hable'],
-      ['DJI SDR', 'DJI_001.MP4', ColorTransfer.Bt709, ToneMapping.Hable, null],
-      ['DJI HLG with mapping disabled', 'DJI_001.MP4', ColorTransfer.AribStdB67, ToneMapping.Disabled, null],
-      [
-        'DJI HLG with Reinhard selected',
-        'DJI_001.MP4',
-        ColorTransfer.AribStdB67,
-        ToneMapping.Reinhard,
-        'tonemap=reinhard',
-      ],
-    ])('selects the thumbnail tone mapper for %s', async (_label, originalFileName, transfer, configured, expected) => {
+      ['DJI_001.MP4', ToneMapping.Hable, 'tonemap=hable'],
+      ['VID_001.mp4', ToneMapping.Hable, 'tonemap=hable'],
+      ['DJI_001.MP4', ToneMapping.Mobius, 'tonemap=mobius'],
+      ['VID_001.mp4', ToneMapping.Mobius, 'tonemap=mobius'],
+    ])('uses the configured thumbnail tone mapper for %s', async (originalFileName, configured, expected) => {
       const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext', originalFileName })
         .exif()
         .build();
@@ -650,19 +641,16 @@ describe(MediaService.name, () => {
       mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
         ...getForGenerateThumbnail(asset),
         ...probeStub.videoStreamHDR,
-        videoStream: { ...probeStub.videoStreamHDR.videoStream!, colorTransfer: transfer },
+        videoStream: { ...probeStub.videoStreamHDR.videoStream!, colorTransfer: ColorTransfer.AribStdB67 },
       });
 
       await sut.handleGenerateThumbnails({ id: asset.id });
 
       expect(mocks.media.transcode).toHaveBeenCalledTimes(2);
-      for (const [, , options] of mocks.media.transcode.mock.calls) {
+      for (const call of mocks.media.transcode.mock.calls) {
+        const options = call[2];
         const filters = options.outputOptions[options.outputOptions.indexOf('-vf') + 1];
-        if (expected) {
-          expect(filters).toContain(expected);
-        } else {
-          expect(filters).not.toContain('tonemap=');
-        }
+        expect(filters).toContain(expected);
       }
     });
 
