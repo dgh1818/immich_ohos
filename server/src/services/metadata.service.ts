@@ -594,7 +594,7 @@ export class MetadataService extends BaseService {
     }
 
     const [exifResult, stats] = await Promise.all([
-      this.getExifTags(asset),
+      this.getExifTags(asset, false, data.lightVideoMetadata && asset.type === AssetType.Video),
       this.storageRepository.stat(asset.originalPath),
     ]);
     const { tags: exifTags, audio, video, packets, format } = exifResult;
@@ -943,16 +943,20 @@ export class MetadataService extends BaseService {
     return { width, height };
   }
 
-  private async getExifTags(asset: { originalPath: string; files: AssetFile[]; type: AssetType }, datesOnly = false) {
+  private async getExifTags(
+    asset: { originalPath: string; files: AssetFile[]; type: AssetType },
+    datesOnly = false,
+    lightVideoMetadata = false,
+  ) {
     const { sidecarFile } = getAssetFiles(asset.files);
     const isVideo = asset.type === AssetType.Video;
     const isGif = asset.originalPath.toLowerCase().endsWith('.gif');
     const shouldProbe = isVideo || isGif;
 
     const [mediaTags, sidecarTags, videoResult] = await Promise.all([
-      // For videos, skip exiftool entirely — ffprobe provides all needed metadata
-      // in seconds, avoiding the 120s+ timeout with exiftool -ee on large files.
-      datesOnly
+      // The lightweight video path skips ExifTool's embedded-media scan while
+      // still reading the container tags, including coordinates.
+      datesOnly || lightVideoMetadata
         ? this.metadataRepository.readTags(asset.originalPath, true)
         : this.metadataRepository.readTags(asset.originalPath),
       sidecarFile
@@ -960,7 +964,7 @@ export class MetadataService extends BaseService {
           ? this.metadataRepository.readTags(sidecarFile.path, false, true)
           : this.metadataRepository.readTags(sidecarFile.path)
         : null,
-      shouldProbe ? this.getVideoTags(asset.originalPath, datesOnly) : null,
+      shouldProbe ? this.getVideoTags(asset.originalPath, datesOnly, lightVideoMetadata) : null,
     ]);
 
     // prefer dates from sidecar tags
@@ -1526,12 +1530,14 @@ export class MetadataService extends BaseService {
    *
    * Parses QuickTime / ISO 6709 format tags into ImmichTags-compatible fields.
    */
-  private async getVideoTags(originalPath: string, datesOnly = false) {
+  private async getVideoTags(originalPath: string, datesOnly = false, lightVideoMetadata = false) {
     const { videoStreams, audioStreams, format, formatTags } = await this.mediaRepository.probe(originalPath);
     const video = videoStreams[0];
     const audio = audioStreams[0];
     const packets =
-      !datesOnly && video?.timeBase ? await this.mediaRepository.probePackets(originalPath, video.index) : null;
+      !datesOnly && !lightVideoMetadata && video?.timeBase
+        ? await this.mediaRepository.probePackets(originalPath, video.index)
+        : null;
 
     const tags: Partial<ImmichTags> = {};
 

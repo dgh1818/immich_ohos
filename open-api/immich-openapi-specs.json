@@ -21665,6 +21665,7 @@
         "enum": [
           "refresh-faces",
           "refresh-metadata",
+          "refresh-metadata-light",
           "regenerate-thumbnail",
           "transcode-video"
         ],

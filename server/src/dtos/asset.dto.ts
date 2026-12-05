@@ -66,6 +66,7 @@ export const AssetIdsSchema = z
 export enum AssetJobName {
   REFRESH_FACES = 'refresh-faces',
   REFRESH_METADATA = 'refresh-metadata',
+  REFRESH_METADATA_LIGHT = 'refresh-metadata-light',
   REGENERATE_THUMBNAIL = 'regenerate-thumbnail',
   TRANSCODE_VIDEO = 'transcode-video',
 }

@@ -899,6 +899,28 @@ describe(MetadataService.name, () => {
       );
     });
 
+    it('refreshes GPS without scanning embedded video data or overwriting keyframes', async () => {
+      const asset = AssetFactory.create({ type: AssetType.Video, originalPath: '/photos/test.mp4' });
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.media.probe.mockResolvedValue(videoInfoStub.videoStreamHDR10);
+      mocks.map.reverseGeocode.mockResolvedValue({ city: 'City', state: 'State', country: 'Country' });
+      mockReadTags({ GPSLatitude: 31.2, GPSLongitude: 121.5 });
+
+      await sut.handleMetadataExtraction({ id: asset.id, lightVideoMetadata: true });
+
+      expect(mocks.metadata.readTags).toHaveBeenCalledWith(asset.originalPath, true);
+      expect(mocks.media.probe).toHaveBeenCalledWith(asset.originalPath);
+      expect(mocks.media.probePackets).not.toHaveBeenCalled();
+      expect(mocks.asset.upsertExif).toHaveBeenCalledWith(
+        expect.objectContaining({
+          exif: expect.objectContaining({ latitude: 31.2, longitude: 121.5 }),
+          video: expect.objectContaining({ codecName: 'hevc', timeBase: 600 }),
+          keyframes: undefined,
+          lockedPropertiesBehavior: 'skip',
+        }),
+      );
+    });
+
     it('should omit the keyframe row when the probe returns no keyframes', async () => {
       const asset = AssetFactory.create({ type: AssetType.Video });
       mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));

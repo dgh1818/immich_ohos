@@ -8638,6 +8638,7 @@ export enum AssetRejectReason {
 export enum AssetJobName {
     RefreshFaces = "refresh-faces",
     RefreshMetadata = "refresh-metadata",
+    RefreshMetadataLight = "refresh-metadata-light",
     RegenerateThumbnail = "regenerate-thumbnail",
     TranscodeVideo = "transcode-video"
 }

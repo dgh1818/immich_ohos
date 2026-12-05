@@ -479,6 +479,11 @@ export class AssetService extends BaseService {
           break;
         }
 
+        case AssetJobName.REFRESH_METADATA_LIGHT: {
+          jobs.push({ name: JobName.AssetExtractMetadata, data: { id, lightVideoMetadata: true } });
+          break;
+        }
+
         case AssetJobName.REGENERATE_THUMBNAIL: {
           jobs.push({ name: JobName.AssetGenerateThumbnails, data: { id } });
           break;
