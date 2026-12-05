@@ -1,6 +1,5 @@
 import { ModuleRef, Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { Stats } from 'node:fs';
 import {
   ChecksumAlgorithm,
   ImmichWorker,
@@ -14,7 +13,6 @@ import { JobRepository } from 'src/repositories/job.repository.js';
 import { BASE_SERVICE_DEPENDENCIES } from 'src/services/base.service.js';
 import { ExternalLibraryChecksumService } from 'src/services/external-library-checksum.service.js';
 import { services } from 'src/services/index.js';
-import type { ILibraryChecksumBackfillJob } from 'src/types.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { newUuid } from 'test/small.factory.js';
 import { ServiceMocks, newTestService } from 'test/utils.js';
@@ -34,6 +32,7 @@ describe(ExternalLibraryChecksumService.name, () => {
   beforeEach(() => {
     ({ sut, mocks } = newTestService(ExternalLibraryChecksumService));
     mocks.config.getWorker.mockReturnValue(ImmichWorker.Microservices);
+    mocks.database.withLock.mockImplementation(async (_lock, callback) => callback());
     mocks.systemMetadata.get.mockImplementation((key) => {
       if (key === SystemMetadataKey.ExternalLibraryChecksumBackfill) {
         return Promise.resolve({
@@ -87,197 +86,36 @@ describe(ExternalLibraryChecksumService.name, () => {
     );
   });
 
-  describe('handleBackfillChecksums', () => {
-    const backfillId = '2026-01-01T00:00:00.000Z';
-
-    const mockBackfillState = (overrides: Record<string, unknown> = {}) => {
-      mocks.systemMetadata.get.mockImplementation((key) => {
-        if (key === SystemMetadataKey.SystemConfig) {
-          return Promise.resolve({ library: { useContentHash: true } });
-        }
-
-        if (key === SystemMetadataKey.ExternalLibraryChecksumBackfill) {
-          return Promise.resolve({
-            startedAt: backfillId,
-            scanned: 0,
-            updated: 0,
-            duplicates: 0,
-            failed: 0,
-            ...overrides,
-          });
-        }
-
-        return Promise.resolve(null);
-      });
-    };
-
-    const makeBackfillJob = (
-      asset: ReturnType<typeof AssetFactory.create>,
-      options: Partial<ILibraryChecksumBackfillJob> = {},
-    ): ILibraryChecksumBackfillJob => ({
-      backfillId,
-      asset: { id: asset.id, ownerId: asset.ownerId, originalPath: asset.originalPath },
-      ...options,
-    });
-
-    beforeEach(() => {
-      mocks.storage.stat.mockResolvedValue({ size: 100, mtime: new Date('2026-01-01') } as Stats);
-      mockBackfillState();
-    });
-
-    it('should skip after the backfill has completed', async () => {
-      mocks.systemMetadata.get.mockImplementation((key) => {
-        if (key === SystemMetadataKey.SystemConfig) {
-          return Promise.resolve({ library: { useContentHash: true } });
-        }
-
-        if (key === SystemMetadataKey.ExternalLibraryChecksumBackfill) {
-          return Promise.resolve({
-            startedAt: '2026-01-01T00:00:00.000Z',
-            completedAt: '2026-01-01T00:00:00.000Z',
-            scanned: 0,
-            updated: 0,
-            duplicates: 0,
-            failed: 0,
-          });
-        }
-
-        return Promise.resolve(null);
-      });
-
-      await expect(sut.handleBackfillChecksums()).resolves.toBe(JobStatus.Skipped);
-
-      expect(mocks.asset.getExternalLibraryChecksumBackfillPage).not.toHaveBeenCalled();
-    });
-
-    it('should queue one visible job per asset in the next page', async () => {
-      const assets = [
-        AssetFactory.create({ originalPath: '/data/user1/photo.jpg' }),
-        AssetFactory.create({ originalPath: '/data/user1/video.mp4' }),
-      ];
-      mocks.asset.getExternalLibraryChecksumBackfillPage.mockResolvedValueOnce(assets);
-
-      await expect(sut.handleBackfillChecksums()).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.crypto.hashFile).not.toHaveBeenCalled();
-      expect(mocks.job.queueAll).toHaveBeenCalledWith([
-        {
-          name: JobName.LibraryBackfillChecksums,
-          data: {
-            backfillId,
-            previousId: undefined,
-            asset: { id: assets[0].id, ownerId: assets[0].ownerId, originalPath: assets[0].originalPath },
-            isLast: false,
-          },
-        },
-        {
-          name: JobName.LibraryBackfillChecksums,
-          data: {
-            backfillId,
-            previousId: assets[0].id,
-            asset: { id: assets[1].id, ownerId: assets[1].ownerId, originalPath: assets[1].originalPath },
-            isLast: true,
-          },
-        },
-      ]);
-    });
-
-    it('should recalculate a queued external library checksum and continue after the last job', async () => {
-      const checksum = Buffer.from('file checksum');
-      const asset = AssetFactory.create({ originalPath: '/data/user1/photo.jpg' });
-      mocks.crypto.hashFile.mockResolvedValue(checksum);
-
-      await expect(sut.handleBackfillChecksums(makeBackfillJob(asset, { isLast: true }))).resolves.toBe(
-        JobStatus.Success,
-      );
-
-      expect(mocks.crypto.hashFile).toHaveBeenCalledWith(asset.originalPath);
-      expect(mocks.asset.updateChecksum).toHaveBeenCalledWith(asset.id, checksum, ChecksumAlgorithm.sha1File);
-      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
-        SystemMetadataKey.ExternalLibraryChecksumBackfill,
-        expect.objectContaining({ scanned: 1, updated: 1, duplicates: 0, failed: 0, afterId: asset.id }),
-      );
-      expect(mocks.job.queue).toHaveBeenCalledWith({
-        name: JobName.LibraryBackfillChecksums,
-        data: { backfillId, afterId: asset.id },
-      });
-    });
-
-    it('should defer a queued checksum until its predecessor has completed', async () => {
-      const asset = AssetFactory.create({ originalPath: '/data/user1/photo.jpg' });
-      const job = makeBackfillJob(asset, { previousId: newUuid() });
-
-      await expect(sut.handleBackfillChecksums(job)).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.crypto.hashFile).not.toHaveBeenCalled();
-      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.LibraryBackfillChecksums, data: job });
-    });
-
-    it('should skip duplicate external library checksums', async () => {
-      const checksum = Buffer.from('file checksum');
-      const asset = AssetFactory.create({ originalPath: '/data/user1/photo.jpg' });
-      mocks.crypto.hashFile.mockResolvedValue(checksum);
-      mocks.asset.updateChecksum.mockRejectedValue({ constraint_name: 'asset_ownerId_libraryId_checksum_idx' });
-
-      await expect(sut.handleBackfillChecksums(makeBackfillJob(asset))).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
-        SystemMetadataKey.ExternalLibraryChecksumBackfill,
-        expect.objectContaining({ scanned: 1, updated: 0, duplicates: 1, failed: 0 }),
-      );
-    });
-
-    it('should skip content checksums that already exist for the owner', async () => {
-      const checksum = Buffer.from('file checksum');
-      const asset = AssetFactory.create({ originalPath: '/data/user1/photo.jpg' });
-      mocks.crypto.hashFile.mockResolvedValue(checksum);
-      mocks.asset.getExistingChecksums.mockResolvedValue(new Set([checksum.toString('base64')]));
-
-      await expect(sut.handleBackfillChecksums(makeBackfillJob(asset))).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.asset.getExistingChecksums).toHaveBeenCalledWith(asset.ownerId, [checksum]);
-      expect(mocks.asset.updateChecksum).not.toHaveBeenCalled();
-      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
-        SystemMetadataKey.ExternalLibraryChecksumBackfill,
-        expect.objectContaining({ scanned: 1, updated: 0, duplicates: 1, failed: 0, afterId: asset.id }),
-      );
-    });
-
-    it('should retry a failed checksum and then update it', async () => {
-      const checksum = Buffer.from('file checksum');
-      const asset = AssetFactory.create({ originalPath: '/data/user1/photo.jpg' });
-      mocks.storage.stat
-        .mockRejectedValueOnce(new Error('File is still being copied'))
-        .mockResolvedValue({ size: 100, mtime: new Date('2026-01-01') } as Stats);
-      mocks.crypto.hashFile.mockResolvedValue(checksum);
-
-      await expect(sut.handleBackfillChecksums(makeBackfillJob(asset))).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.crypto.hashFile).toHaveBeenCalledTimes(1);
-      expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('retry 1/3'));
-      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
-        SystemMetadataKey.ExternalLibraryChecksumBackfill,
-        expect.objectContaining({ scanned: 1, updated: 1, failed: 0, afterId: asset.id }),
-      );
-    });
-
-    it('should resume retry attempts and advance after the retry limit', async () => {
-      const asset = AssetFactory.create({ originalPath: '/data/user1/photo.jpg' });
-      mockBackfillState({ retry: { id: asset.id, attempts: 2 } });
-      mocks.storage.stat.mockRejectedValue(new Error('File is still being copied'));
-
-      await expect(sut.handleBackfillChecksums(makeBackfillJob(asset))).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.storage.stat).toHaveBeenCalledTimes(1);
-      expect(mocks.systemMetadata.set).toHaveBeenLastCalledWith(
-        SystemMetadataKey.ExternalLibraryChecksumBackfill,
-        expect.objectContaining({ scanned: 1, updated: 0, failed: 1, afterId: asset.id }),
-      );
-      expect(mocks.systemMetadata.set.mock.lastCall?.[1]).not.toHaveProperty('retry');
-    });
+  it('discards old content-hash jobs without reading media', async () => {
+    await expect(sut.handleBackfillChecksums()).resolves.toBe(JobStatus.Skipped);
+    expect(mocks.crypto.hashFile).not.toHaveBeenCalled();
+    expect(mocks.storage.stat).not.toHaveBeenCalled();
   });
 
   describe('handleBackfillPathChecksums', () => {
+    it('retries a pass with unresolved path checksum conflicts instead of marking it complete', async () => {
+      mocks.systemMetadata.get.mockImplementation((key) =>
+        Promise.resolve(
+          key === SystemMetadataKey.ExternalLibraryDuplicateRepair
+            ? repairComplete
+            : key === SystemMetadataKey.ExternalLibraryPathChecksumBackfill
+              ? { startedAt: '2026-01-01T00:00:00Z', scanned: 100, updated: 99, failed: 1 }
+              : null,
+        ),
+      );
+      mocks.asset.getExternalLibraryPathChecksumBackfillPage.mockResolvedValueOnce([]);
+
+      await expect(sut.handleBackfillPathChecksums()).resolves.toBe(JobStatus.Success);
+      expect(mocks.systemMetadata.set).toHaveBeenCalledWith(
+        SystemMetadataKey.ExternalLibraryPathChecksumBackfill,
+        expect.objectContaining({ retryCycle: 1, lastFailureCount: 1, scanned: 0, updated: 0, failed: 0 }),
+      );
+      expect(mocks.job.queue).toHaveBeenCalledWith({
+        name: JobName.LibraryBackfillPathChecksums,
+        data: { delay: 300_000 },
+      });
+    });
+
     it('should update one batch and queue the next batch', async () => {
       const asset = AssetFactory.create({
         checksumAlgorithm: ChecksumAlgorithm.sha1File,
@@ -298,7 +136,10 @@ describe(ExternalLibraryChecksumService.name, () => {
         SystemMetadataKey.ExternalLibraryPathChecksumBackfill,
         expect.objectContaining({ scanned: 1, updated: 1, failed: 0, afterId: asset.id }),
       );
-      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.LibraryBackfillPathChecksums });
+      expect(mocks.job.queue).toHaveBeenCalledWith({
+        name: JobName.LibraryBackfillPathChecksums,
+        data: { delay: 1000 },
+      });
     });
 
     it('should count assets left unchanged instead of reporting them as updated', async () => {

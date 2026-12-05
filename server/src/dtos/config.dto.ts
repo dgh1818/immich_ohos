@@ -420,7 +420,6 @@ const AdminConfigSchemaWithVisibility = z
           })
           .meta({ id: 'AdminConfigLibraryScanDto' }),
         watch: z.object({ enabled: configBool.describe('Enabled') }).meta({ id: 'AdminConfigLibraryWatchDto' }),
-        useContentHash: configBool.describe('Use content hash for external libraries').meta({ visibility: User }),
       })
       .meta({ id: 'AdminConfigLibraryDto' }),
     notifications: z.object({ smtp: AdminConfigSmtpSchema }).meta({ id: 'AdminConfigNotificationsDto' }),
@@ -790,7 +789,6 @@ export const defaults = Object.freeze<SystemConfig>({
     watch: {
       enabled: false,
     },
-    useContentHash: false,
   },
   server: {
     externalDomain: '',

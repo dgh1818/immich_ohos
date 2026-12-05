@@ -39,14 +39,14 @@ describe(LibraryService.name, () => {
     mocks.database.tryLock.mockResolvedValue(true);
     mocks.config.getWorker.mockReturnValue(ImmichWorker.Microservices);
     mocks.systemMetadata.get.mockImplementation((key) => {
-      if (key === SystemMetadataKey.ExternalLibraryChecksumBackfill) {
+      if (key === SystemMetadataKey.ExternalLibraryDuplicateRepair) {
         return Promise.resolve({
-          startedAt: '2026-01-01T00:00:00.000Z',
-          completedAt: '2026-01-01T00:00:00.000Z',
-          scanned: 0,
-          updated: 0,
-          duplicates: 0,
-          failed: 0,
+          complete: true,
+          checkedAt: '2026-01-01T00:00:00Z',
+          candidates: 0,
+          selected: 0,
+          refresh: 0,
+          remaining: 0,
         });
       }
 
@@ -129,43 +129,18 @@ describe(LibraryService.name, () => {
       expect(mocks.cron.create).not.toHaveBeenCalled();
     });
 
-    it('should queue the external library checksum backfill once', async () => {
-      mocks.systemMetadata.get.mockResolvedValue(null);
+    it('resumes the pending path checksum migration on startup', async () => {
       mocks.cron.create.mockResolvedValue();
-
-      await sut.onConfigInit({ newConfig: systemConfigStub.libraryContentHashEnabled as SystemConfig });
-
-      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.LibraryBackfillChecksums });
-    });
-
-    it('should not queue the external library checksum backfill after it completed', async () => {
-      mocks.cron.create.mockResolvedValue();
-
-      await sut.onConfigInit({ newConfig: systemConfigStub.libraryContentHashEnabled as SystemConfig });
-
+      mocks.systemMetadata.get.mockImplementation((key) =>
+        Promise.resolve(
+          key === SystemMetadataKey.ExternalLibraryPathChecksumBackfill
+            ? { startedAt: '2026-01-01T00:00:00Z', scanned: 0, updated: 0, failed: 0 }
+            : null,
+        ),
+      );
+      await sut.onConfigInit({ newConfig: systemConfigStub.libraryWatchDisabled as SystemConfig });
+      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.LibraryBackfillPathChecksums });
       expect(mocks.job.queue).not.toHaveBeenCalledWith({ name: JobName.LibraryBackfillChecksums });
-      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.LibraryRepairDuplicatePaths });
-    });
-
-    it('should resume the external library checksum backfill from its checkpoint', async () => {
-      const startedAt = '2026-01-01T00:00:00.000Z';
-      const afterId = newUuid();
-      mocks.systemMetadata.get.mockResolvedValue({
-        startedAt,
-        afterId,
-        scanned: 3,
-        updated: 2,
-        duplicates: 1,
-        failed: 0,
-      });
-      mocks.cron.create.mockResolvedValue();
-
-      await sut.onConfigInit({ newConfig: systemConfigStub.libraryContentHashEnabled as SystemConfig });
-
-      expect(mocks.job.queue).toHaveBeenCalledWith({
-        name: JobName.LibraryBackfillChecksums,
-        data: { backfillId: startedAt, afterId },
-      });
     });
   });
 
@@ -241,53 +216,6 @@ describe(LibraryService.name, () => {
           libraryId: library.id,
           paths: ['/data/user1/photo.jpg'],
           progressCounter: 1,
-        },
-      });
-    });
-
-    it('should queue videos separately from image batches when content hash is enabled', async () => {
-      const library = factory.library({ importPaths: ['/foo'] });
-      const imagePaths = Array.from({ length: 101 }, (_, index) => `/data/user1/photo-${index}.jpg`);
-      const videoPath = '/data/user1/video.mp4';
-      const paths = [...imagePaths.slice(0, 100), videoPath, imagePaths[100]];
-
-      mocks.systemMetadata.get.mockImplementation((key) =>
-        Promise.resolve(key === SystemMetadataKey.SystemConfig ? { library: { useContentHash: true } } : null),
-      );
-      mocks.library.get.mockResolvedValue(library);
-      mocks.storage.walk.mockImplementation(async function* generator() {
-        await Promise.resolve();
-        yield paths;
-      });
-      mocks.storage.stat.mockResolvedValue({ isDirectory: () => true } as Stats);
-      mocks.storage.checkFileExists.mockResolvedValue(true);
-      mocks.asset.filterNewExternalAssetPaths.mockResolvedValue(paths);
-
-      await sut.handleQueueSyncFiles({ id: library.id });
-
-      expect(mocks.job.queue).toHaveBeenCalledTimes(3);
-      expect(mocks.job.queue).toHaveBeenNthCalledWith(1, {
-        name: JobName.LibrarySyncFiles,
-        data: {
-          libraryId: library.id,
-          paths: imagePaths.slice(0, 100),
-          progressCounter: 100,
-        },
-      });
-      expect(mocks.job.queue).toHaveBeenNthCalledWith(2, {
-        name: JobName.LibrarySyncFiles,
-        data: {
-          libraryId: library.id,
-          paths: [videoPath],
-          progressCounter: 101,
-        },
-      });
-      expect(mocks.job.queue).toHaveBeenNthCalledWith(3, {
-        name: JobName.LibrarySyncFiles,
-        data: {
-          libraryId: library.id,
-          paths: [imagePaths[100]],
-          progressCounter: 102,
         },
       });
     });
@@ -711,171 +639,6 @@ describe(LibraryService.name, () => {
             source: 'upload',
           },
         },
-      ]);
-    });
-
-    it('should import with content hash when enabled', async () => {
-      const library = factory.library();
-      const asset = AssetFactory.create();
-      const importedPath = '/data/user1/photo.jpg';
-      const normalizedPath = normalize(importedPath);
-      const checksum = Buffer.from('file checksum');
-
-      const mockLibraryJob: ILibraryFileJob = {
-        libraryId: library.id,
-        paths: [importedPath],
-      };
-
-      mocks.systemMetadata.get.mockImplementation((key) =>
-        Promise.resolve(key === SystemMetadataKey.SystemConfig ? { library: { useContentHash: true } } : null),
-      );
-      mocks.asset.createAll.mockResolvedValue([asset.id]);
-      mocks.crypto.hashFile.mockResolvedValue(checksum);
-      mocks.library.get.mockResolvedValue(library);
-
-      await expect(sut.handleSyncFiles(mockLibraryJob)).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.asset.createAll).toHaveBeenCalledWith([
-        expect.objectContaining({
-          checksum,
-          checksumAlgorithm: ChecksumAlgorithm.sha1File,
-          originalPath: normalizedPath,
-        }),
-      ]);
-      expect(mocks.asset.getExistingChecksums).toHaveBeenCalledWith(library.ownerId, [checksum]);
-    });
-
-    it('should skip a file that changes while its content is being hashed', async () => {
-      const library = factory.library();
-      const importedPath = '/data/user1/photo.jpg';
-
-      mocks.systemMetadata.get.mockImplementation((key) =>
-        Promise.resolve(key === SystemMetadataKey.SystemConfig ? { library: { useContentHash: true } } : null),
-      );
-      mocks.library.get.mockResolvedValue(library);
-      mocks.crypto.hashFile.mockResolvedValue(Buffer.from('file checksum'));
-      mocks.storage.stat
-        .mockResolvedValueOnce({ size: 100, mtime: new Date('2026-01-01T00:00:00Z') } as Stats)
-        .mockResolvedValueOnce({ size: 200, mtime: new Date('2026-01-01T00:00:01Z') } as Stats);
-
-      await expect(sut.handleSyncFiles({ libraryId: library.id, paths: [importedPath] })).resolves.toBe(
-        JobStatus.Success,
-      );
-
-      expect(mocks.asset.createAll).not.toHaveBeenCalled();
-    });
-
-    it('should hash a normalized path only once per import job', async () => {
-      const library = factory.library();
-      const originalPath = '/data/user1/photo.jpg';
-      mocks.systemMetadata.get.mockImplementation((key) =>
-        Promise.resolve(key === SystemMetadataKey.SystemConfig ? { library: { useContentHash: true } } : null),
-      );
-      mocks.library.get.mockResolvedValue(library);
-      mocks.crypto.hashFile.mockResolvedValue(Buffer.from('file checksum'));
-      mocks.asset.createAll.mockResolvedValue([]);
-      mocks.asset.filterNewExternalAssetPaths.mockResolvedValue([]);
-
-      await expect(
-        sut.handleSyncFiles({ libraryId: library.id, paths: [originalPath, '/data/user1/./photo.jpg'] }),
-      ).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.crypto.hashFile).toHaveBeenCalledExactlyOnceWith(normalize(originalPath));
-      expect(mocks.asset.createAll).toHaveBeenCalledExactlyOnceWith([
-        expect.objectContaining({ originalPath: normalize(originalPath) }),
-      ]);
-      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetCreate', expect.anything());
-    });
-
-    it('should retain small insert batches when content hashing is disabled', async () => {
-      const library = factory.library();
-      const paths = Array.from({ length: 11 }, (_, index) => `/data/user1/photo-${index}.jpg`);
-
-      mocks.library.get.mockResolvedValue(library);
-      mocks.asset.createAll.mockResolvedValue([]);
-
-      await expect(sut.handleSyncFiles({ libraryId: library.id, paths })).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.asset.createAll).toHaveBeenCalledTimes(2);
-      expect(mocks.asset.createAll.mock.calls[0][0]).toHaveLength(10);
-      expect(mocks.asset.createAll.mock.calls[1][0]).toHaveLength(1);
-    });
-
-    it('should retry concurrent content hash insert conflicts with path hash', async () => {
-      const library = factory.library();
-      const asset = AssetFactory.create();
-      const importedPath = '/data/user1/photo.jpg';
-      const normalizedPath = normalize(importedPath);
-      const checksum = Buffer.from('file checksum');
-      const pathChecksum = Buffer.from(`path:${normalizedPath} (hashed)`);
-
-      const mockLibraryJob: ILibraryFileJob = {
-        libraryId: library.id,
-        paths: [importedPath],
-      };
-
-      mocks.systemMetadata.get.mockImplementation((key) =>
-        Promise.resolve(key === SystemMetadataKey.SystemConfig ? { library: { useContentHash: true } } : null),
-      );
-      mocks.asset.createAll.mockResolvedValueOnce([]).mockResolvedValueOnce([asset.id]);
-      mocks.asset.filterNewExternalAssetPaths.mockResolvedValueOnce([normalizedPath]);
-      mocks.crypto.hashFile.mockResolvedValue(checksum);
-      mocks.library.get.mockResolvedValue(library);
-
-      await expect(sut.handleSyncFiles(mockLibraryJob)).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.asset.createAll).toHaveBeenNthCalledWith(1, [
-        expect.objectContaining({
-          checksum,
-          checksumAlgorithm: ChecksumAlgorithm.sha1File,
-          originalPath: normalizedPath,
-        }),
-      ]);
-      expect(mocks.asset.createAll).toHaveBeenNthCalledWith(2, [
-        expect.objectContaining({
-          checksum: pathChecksum,
-          checksumAlgorithm: ChecksumAlgorithm.sha1Path,
-          originalPath: normalizedPath,
-        }),
-      ]);
-      expect(mocks.job.queueAll).toHaveBeenCalledWith([
-        {
-          name: JobName.SidecarCheck,
-          data: {
-            id: asset.id,
-            source: 'upload',
-          },
-        },
-      ]);
-    });
-
-    it('should import videos immediately when content hash is enabled', async () => {
-      const library = factory.library();
-      const image = AssetFactory.create({ type: AssetType.Image });
-      const video = AssetFactory.create({ type: AssetType.Video });
-      const imagePath = '/data/user1/photo.jpg';
-      const videoPath = '/data/user1/video.mp4';
-
-      const mockLibraryJob: ILibraryFileJob = {
-        libraryId: library.id,
-        paths: [imagePath, videoPath],
-      };
-
-      mocks.systemMetadata.get.mockImplementation((key) =>
-        Promise.resolve(key === SystemMetadataKey.SystemConfig ? { library: { useContentHash: true } } : null),
-      );
-      mocks.asset.createAll.mockResolvedValueOnce([image.id]).mockResolvedValueOnce([video.id]);
-      mocks.crypto.hashFile.mockResolvedValue(Buffer.from('file checksum'));
-      mocks.library.get.mockResolvedValue(library);
-
-      await expect(sut.handleSyncFiles(mockLibraryJob)).resolves.toBe(JobStatus.Success);
-
-      expect(mocks.asset.createAll).toHaveBeenCalledTimes(2);
-      expect(mocks.asset.createAll).toHaveBeenNthCalledWith(1, [
-        expect.objectContaining({ originalPath: normalize(imagePath), type: AssetType.Image }),
-      ]);
-      expect(mocks.asset.createAll).toHaveBeenNthCalledWith(2, [
-        expect.objectContaining({ originalPath: normalize(videoPath), type: AssetType.Video }),
       ]);
     });
 

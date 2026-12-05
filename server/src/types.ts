@@ -575,6 +575,8 @@ export type ExternalLibraryPathChecksumBackfillState = {
   scanned: number;
   updated: number;
   failed: number;
+  retryCycle?: number;
+  lastFailureCount?: number;
   /** last processed asset id for resuming after crash */
   afterId?: string;
   retry?: { id: string; attempts: number };

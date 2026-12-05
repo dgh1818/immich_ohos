@@ -1,21 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { JOBS_LIBRARY_PAGINATION_SIZE } from 'src/constants.js';
 import { OnJob } from 'src/decorators.js';
-import { ChecksumAlgorithm, JobName, JobStatus, QueueName, SystemMetadataKey } from 'src/enum.js';
+import { DatabaseLock, JobName, JobStatus, QueueName, SystemMetadataKey } from 'src/enum.js';
 import { BaseService } from 'src/services/base.service.js';
-import {
-  ExternalLibraryChecksumBackfillState,
-  ExternalLibraryPathChecksumBackfillState,
-  type JobOf,
-} from 'src/types.js';
-import { isAssetChecksumConstraint } from 'src/utils/database.js';
-import {
-  EXTERNAL_LIBRARY_IMAGE_HASH_BATCH_SIZE,
-  hashExternalFile,
-  queueExternalLibraryChecksumBackfill,
-} from 'src/utils/external-library-checksum.js';
+import { ExternalLibraryPathChecksumBackfillState } from 'src/types.js';
 
 const EXTERNAL_LIBRARY_HASH_RETRY_ATTEMPTS = 3;
+const EXTERNAL_LIBRARY_PATH_BATCH_SIZE = 500;
 
 @Injectable()
 export class ExternalLibraryChecksumService extends BaseService {
@@ -53,169 +43,20 @@ export class ExternalLibraryChecksumService extends BaseService {
     }
   }
 
+  // Jobs queued by older releases are acknowledged without reading file contents.
   @OnJob({ name: JobName.LibraryBackfillChecksums, queue: QueueName.Library })
-  async handleBackfillChecksums(job: JobOf<JobName.LibraryBackfillChecksums> = {}): Promise<JobStatus> {
-    const config = await this.getConfig({ withCache: true });
-    if (!config.library.useContentHash) {
-      return JobStatus.Skipped;
-    }
-
-    const currentState = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryChecksumBackfill);
-    if (currentState?.completedAt) {
-      return JobStatus.Skipped;
-    }
-
-    if (job.backfillId && job.backfillId !== currentState?.startedAt) {
-      return JobStatus.Skipped;
-    }
-
-    const state: ExternalLibraryChecksumBackfillState = {
-      startedAt: currentState?.startedAt ?? new Date().toISOString(),
-      scanned: currentState?.scanned ?? 0,
-      updated: currentState?.updated ?? 0,
-      duplicates: currentState?.duplicates ?? 0,
-      failed: currentState?.failed ?? 0,
-      afterId: currentState?.afterId,
-      retry: currentState?.retry,
-    };
-
-    if (job.asset) {
-      return this.handleBackfillChecksumAsset(job, state);
-    }
-
-    if (job.backfillId && job.afterId !== state.afterId) {
-      return JobStatus.Skipped;
-    }
-
-    const assets = await this.assetRepository.getExternalLibraryChecksumBackfillPage({
-      afterId: state.afterId,
-      limit: EXTERNAL_LIBRARY_IMAGE_HASH_BATCH_SIZE,
-    });
-
-    if (assets.length === 0) {
-      state.completedAt = new Date().toISOString();
-      delete state.afterId;
-      delete state.retry;
-      await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryChecksumBackfill, state);
-      this.logger.log(
-        `Finished external library checksum backfill: ${state.scanned} scanned, ${state.updated} updated, ${state.duplicates} duplicates, ${state.failed} failed`,
-      );
-      return JobStatus.Success;
-    }
-
-    await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryChecksumBackfill, state);
-    await this.jobRepository.queueAll(
-      assets.map((asset, index) => ({
-        name: JobName.LibraryBackfillChecksums,
-        data: {
-          backfillId: state.startedAt,
-          previousId: index === 0 ? state.afterId : assets[index - 1].id,
-          asset: { id: asset.id, ownerId: asset.ownerId, originalPath: asset.originalPath },
-          isLast: index === assets.length - 1,
-        },
-      })),
-    );
-    this.logger.log(`Queued ${assets.length} external library checksum backfill job(s)`);
-
-    return JobStatus.Success;
-  }
-
-  private async handleBackfillChecksumAsset(
-    job: NonNullable<JobOf<JobName.LibraryBackfillChecksums>>,
-    state: ExternalLibraryChecksumBackfillState,
-  ): Promise<JobStatus> {
-    const asset = job.asset!;
-
-    if (state.afterId === asset.id || (state.afterId && state.afterId > asset.id)) {
-      if (job.isLast) {
-        await queueExternalLibraryChecksumBackfill(this.systemMetadataRepository, this.jobRepository);
-      }
-      return JobStatus.Skipped;
-    }
-
-    if (state.afterId !== job.previousId) {
-      await this.jobRepository.queue({ name: JobName.LibraryBackfillChecksums, data: job });
-      return JobStatus.Success;
-    }
-
-    let checksum: Buffer | undefined;
-    let failure: unknown;
-    let outcome: 'updated' | 'duplicate' | undefined;
-    let attempts = state.retry?.id === asset.id ? state.retry.attempts : 0;
-
-    while (!outcome && attempts < EXTERNAL_LIBRARY_HASH_RETRY_ATTEMPTS) {
-      checksum = undefined;
-      failure = undefined;
-
-      try {
-        ({ checksum } = await hashExternalFile(asset.originalPath, this.storageRepository, this.cryptoRepository));
-        const existingChecksums = await this.assetRepository.getExistingChecksums(asset.ownerId, [checksum]);
-        if (existingChecksums.has(checksum.toString('base64'))) {
-          outcome = 'duplicate';
-        } else {
-          await this.assetRepository.updateChecksum(asset.id, checksum, ChecksumAlgorithm.sha1File);
-          outcome = 'updated';
-        }
-      } catch (error: Error | any) {
-        if (checksum && isAssetChecksumConstraint(error)) {
-          outcome = 'duplicate';
-          break;
-        }
-
-        failure = error;
-        attempts++;
-        if (attempts < EXTERNAL_LIBRARY_HASH_RETRY_ATTEMPTS) {
-          state.retry = { id: asset.id, attempts };
-          await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryChecksumBackfill, state);
-          this.logger.warn(
-            `Unable to update checksum for external asset ${asset.id}: ${asset.originalPath}; retry ${attempts}/${EXTERNAL_LIBRARY_HASH_RETRY_ATTEMPTS}: ${failure}`,
-          );
-        }
-      }
-    }
-
-    state.scanned++;
-    state.afterId = asset.id;
-    delete state.retry;
-
-    if (!outcome) {
-      state.failed++;
-      this.logger.warn(
-        `Unable to update checksum for external asset ${asset.id}: ${asset.originalPath}; skipping after ${attempts} attempts: ${failure}`,
-      );
-    } else if (outcome === 'updated') {
-      state.updated++;
-    } else {
-      state.duplicates++;
-      this.logger.warn(
-        `Skipping external asset ${asset.id}: ${asset.originalPath}: checksum ${checksum!.toString(
-          'base64',
-        )} already exists for this owner`,
-      );
-    }
-
-    await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryChecksumBackfill, state);
-    this.logger.log(
-      `External library checksum backfill progress: ${state.scanned} scanned, ${state.updated} updated, ${state.duplicates} duplicates, ${state.failed} failed`,
-    );
-
-    if (job.isLast) {
-      await this.jobRepository.queue({
-        name: JobName.LibraryBackfillChecksums,
-        data: { backfillId: state.startedAt, afterId: state.afterId },
-      });
-    }
-
-    return JobStatus.Success;
+  handleBackfillChecksums(): Promise<JobStatus> {
+    return Promise.resolve(JobStatus.Skipped);
   }
 
   @OnJob({ name: JobName.LibraryBackfillPathChecksums, queue: QueueName.Library })
   async handleBackfillPathChecksums(): Promise<JobStatus> {
-    const config = await this.getConfig({ withCache: true });
-    if (config.library.useContentHash) {
-      return JobStatus.Skipped;
-    }
+    return this.databaseRepository.withLock(DatabaseLock.ExternalLibraryPathChecksumBackfill, () =>
+      this.backfillPathChecksums(),
+    );
+  }
 
+  private async backfillPathChecksums(): Promise<JobStatus> {
     const repair = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateRepair);
     if (!repair?.complete) {
       // Do not mark path-hash collisions as permanently failed before the
@@ -235,22 +76,43 @@ export class ExternalLibraryChecksumService extends BaseService {
       scanned: currentState?.scanned ?? 0,
       updated: currentState?.updated ?? 0,
       failed: currentState?.failed ?? 0,
+      retryCycle: currentState?.retryCycle,
+      lastFailureCount: currentState?.lastFailureCount,
       afterId: currentState?.afterId,
       retry: currentState?.retry,
     };
 
     const assets = await this.assetRepository.getExternalLibraryPathChecksumBackfillPage({
       afterId: state.afterId,
-      limit: JOBS_LIBRARY_PAGINATION_SIZE,
+      limit: EXTERNAL_LIBRARY_PATH_BATCH_SIZE,
     });
 
     if (assets.length === 0) {
+      if (state.failed > 0) {
+        // A concurrent edit or checksum collision may become resolvable after
+        // another batch. Do not report success while any paths remain unchecked.
+        // Back off to avoid repeatedly loading small NAS databases.
+        const failureCount = state.failed;
+        state.retryCycle = (state.retryCycle ?? 0) + 1;
+        state.lastFailureCount = failureCount;
+        state.scanned = 0;
+        state.updated = 0;
+        state.failed = 0;
+        delete state.afterId;
+        delete state.retry;
+        const delay = Math.min(6 * 60 * 60_000, 5 * 60_000 * 2 ** Math.min(state.retryCycle - 1, 8));
+        await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryPathChecksumBackfill, state);
+        await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums, data: { delay } });
+        this.logger.warn(`External library path audit will retry ${failureCount} conflicting or changed entries`);
+        return JobStatus.Success;
+      }
       state.completedAt = new Date().toISOString();
       delete state.afterId;
       delete state.retry;
+      delete state.lastFailureCount;
       await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryPathChecksumBackfill, state);
       this.logger.log(
-        `Finished external library path checksum backfill: ${state.scanned} scanned, ${state.updated} updated, ${state.failed} failed`,
+        `Finished external library path checksum audit: ${state.scanned} scanned, ${state.updated} verified, ${state.failed} failed`,
       );
       return JobStatus.Success;
     }
@@ -284,9 +146,9 @@ export class ExternalLibraryChecksumService extends BaseService {
 
     await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryPathChecksumBackfill, state);
     this.logger.log(
-      `External library path checksum backfill progress: ${state.scanned} scanned, ${state.updated} updated, ${state.failed} failed`,
+      `External library path checksum audit progress: ${state.scanned} scanned, ${state.updated} verified, ${state.failed} failed`,
     );
-    await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums });
+    await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums, data: { delay: 1000 } });
 
     return JobStatus.Success;
   }

@@ -49,7 +49,6 @@ const userConfig = (overrides: Partial<ResponseOf<'getUserConfig'>> = {}): Respo
   ffmpeg: {
     realtime: { enabled: false, videoCodecs: [VideoCodec.H264, VideoCodec.Hevc], resolutions: [480, 720, 1080] },
   },
-  library: { useContentHash: false },
   machineLearning: {
     enabled: false,
     clip: { enabled: true },
@@ -270,7 +269,7 @@ const adminConfig = (overrides: Partial<ResponseOf<'getAdminConfig'>> = {}): Res
   },
   trash: { enabled: true, days: 30 },
   theme: { customCss: '' },
-  library: { scan: { enabled: true, cronExpression: '0 0 * * *' }, watch: { enabled: false }, useContentHash: false },
+  library: { scan: { enabled: true, cronExpression: '0 0 * * *' }, watch: { enabled: false } },
   server: { externalDomain: '', loginPageMessage: '', publicUsers: true },
   notifications: {
     smtp: {

@@ -194,8 +194,6 @@ export type AdminConfigLibraryWatchDto = {
 };
 export type AdminConfigLibraryDto = {
     scan: AdminConfigLibraryScanDto;
-    /** Use content hash for external libraries */
-    useContentHash: boolean;
     watch: AdminConfigLibraryWatchDto;
 };
 export type AdminConfigLoggingDto = {
@@ -1586,10 +1584,6 @@ export type UserConfigImageDto = {
     preview: UserConfigGeneratedImageDto;
     thumbnail: UserConfigGeneratedImageDto;
 };
-export type UserConfigLibraryDto = {
-    /** Use content hash for external libraries */
-    useContentHash: boolean;
-};
 export type UserConfigClipDto = {
     /** Whether the task is enabled */
     enabled: boolean;
@@ -1676,7 +1670,6 @@ export type UserConfigUserDto = {
 export type UserConfigDto = {
     ffmpeg: UserConfigFFmpegDto;
     image: UserConfigImageDto;
-    library: UserConfigLibraryDto;
     machineLearning: UserConfigMachineLearningDto;
     map: UserConfigMapDto;
     notifications: UserConfigNotificationsDto;
@@ -8774,6 +8767,7 @@ export enum JobName {
     AssetEmptyTrash = "AssetEmptyTrash",
     AssetExtractMetadataQueueAll = "AssetExtractMetadataQueueAll",
     AssetExtractMetadata = "AssetExtractMetadata",
+    AssetRepairExternalDuplicateDates = "AssetRepairExternalDuplicateDates",
     AssetOhosLivePhotoRescan = "AssetOhosLivePhotoRescan",
     AssetFileMigration = "AssetFileMigration",
     AssetGenerateThumbnailsQueueAll = "AssetGenerateThumbnailsQueueAll",
@@ -8795,6 +8789,7 @@ export enum JobName {
     LibraryScanQueueAll = "LibraryScanQueueAll",
     LibraryBackfillChecksums = "LibraryBackfillChecksums",
     LibraryBackfillPathChecksums = "LibraryBackfillPathChecksums",
+    LibraryRepairDuplicatePaths = "LibraryRepairDuplicatePaths",
     HlsSessionCleanup = "HlsSessionCleanup",
     MemoryCleanup = "MemoryCleanup",
     MemoryGenerate = "MemoryGenerate",

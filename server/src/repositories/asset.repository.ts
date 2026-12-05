@@ -726,29 +726,6 @@ export class AssetRepository {
     await this.db.updateTable('asset').set(options).where('libraryId', '=', asUuid(libraryId)).execute();
   }
 
-  async updateChecksum(id: string, checksum: Buffer, checksumAlgorithm: ChecksumAlgorithm): Promise<void> {
-    await this.db
-      .updateTable('asset')
-      .set({ checksum, checksumAlgorithm })
-      .where('id', '=', asUuid(id))
-      .where('checksumAlgorithm', '=', ChecksumAlgorithm.sha1Path)
-      .execute();
-  }
-
-  @GenerateSql({ params: [{ afterId: DummyValue.UUID, limit: 100 }] })
-  getExternalLibraryChecksumBackfillPage({ afterId, limit }: ExternalLibraryChecksumBackfillOptions) {
-    return this.db
-      .selectFrom('asset')
-      .select(['id', 'ownerId', 'libraryId', 'originalPath', 'checksum'])
-      .where('isExternal', '=', true)
-      .where('libraryId', 'is not', null)
-      .where('checksumAlgorithm', '=', ChecksumAlgorithm.sha1Path)
-      .$if(!!afterId, (qb) => qb.where('id', '>', afterId!))
-      .orderBy('id')
-      .limit(limit)
-      .execute();
-  }
-
   /** Reconcile duplicate external paths without touching original files. */
   repairExternalDuplicatePaths() {
     return repairExternalDuplicatePaths(this.db);
@@ -761,57 +738,61 @@ export class AssetRepository {
     return completeExternalDuplicateReparse(this.db, expected, dates);
   }
 
-  /** Returns external library assets with content hash that need path hash conversion */
+  /** Page all external library assets for a database-only path checksum audit. */
   getExternalLibraryPathChecksumBackfillPage({ afterId, limit }: ExternalLibraryChecksumBackfillOptions) {
     return this.db
       .selectFrom('asset')
-      .select(['id', 'ownerId', 'libraryId', 'originalPath', 'checksum'])
+      .select(['id', 'ownerId', 'libraryId', 'originalPath', 'checksum', 'checksumAlgorithm'])
       .where('isExternal', '=', true)
       .where('libraryId', 'is not', null)
-      .where('checksumAlgorithm', '=', ChecksumAlgorithm.sha1File)
       .$if(!!afterId, (qb) => qb.where('id', '>', afterId!))
       .orderBy('id')
       .limit(limit)
       .execute();
   }
 
-  /** Bulk update external library assets to use path-based checksum */
+  /** Verify path hashes and update only rows whose algorithm or checksum is wrong. */
   async updateAllExternalToPathHash(
-    assets: Pick<Selectable<AssetTable>, 'id' | 'originalPath' | 'checksum'>[],
+    assets: Pick<Selectable<AssetTable>, 'id' | 'originalPath' | 'checksum' | 'checksumAlgorithm'>[],
   ): Promise<number> {
     if (assets.length === 0) {
       return 0;
     }
 
     const values = assets.map(
-      ({ id, originalPath, checksum }) =>
-        sql`(${id}::uuid, ${originalPath}::text, ${checksum}::bytea, ${hashAssetPath(originalPath)}::bytea)`,
+      ({ id, originalPath, checksum, checksumAlgorithm }) =>
+        sql`(${id}::uuid, ${originalPath}::text, ${checksum}::bytea, ${checksumAlgorithm}::text, ${hashAssetPath(originalPath)}::bytea)`,
     );
-    const result = await sql`
+    const result = await sql<{ successful: number }>`
       WITH candidates AS (
-        SELECT asset.id, input.original_path, input.old_checksum, input.new_checksum,
+        SELECT asset.id, input.original_path, input.old_checksum, input.old_algorithm, input.new_checksum,
           ROW_NUMBER() OVER (PARTITION BY asset."ownerId", asset."libraryId", input.new_checksum ORDER BY asset.id) AS rank
-        FROM (VALUES ${sql.join(values)}) AS input(id, original_path, old_checksum, new_checksum)
+        FROM (VALUES ${sql.join(values)}) AS input(id, original_path, old_checksum, old_algorithm, new_checksum)
         JOIN asset ON asset.id = input.id
         WHERE asset."isExternal" AND asset."libraryId" IS NOT NULL
-          AND asset."checksumAlgorithm" = ${ChecksumAlgorithm.sha1File}
+          AND asset."checksumAlgorithm"::text = input.old_algorithm
           AND asset."originalPath" = input.original_path AND asset.checksum = input.old_checksum
           AND NOT EXISTS (
             SELECT 1 FROM asset AS existing
             WHERE existing."ownerId" = asset."ownerId" AND existing."libraryId" = asset."libraryId"
               AND existing.checksum = input.new_checksum AND existing.id <> asset.id
           )
+      ), updated AS (
+        UPDATE asset
+        SET checksum = candidates.new_checksum, "checksumAlgorithm" = ${ChecksumAlgorithm.sha1Path}
+        FROM candidates
+        WHERE asset.id = candidates.id AND candidates.rank = 1
+          AND asset."isExternal" AND asset."libraryId" IS NOT NULL
+          AND asset."checksumAlgorithm"::text = candidates.old_algorithm
+          AND asset."originalPath" = candidates.original_path AND asset.checksum = candidates.old_checksum
+          AND (candidates.old_checksum <> candidates.new_checksum OR candidates.old_algorithm <> ${ChecksumAlgorithm.sha1Path})
+        RETURNING asset.id
       )
-      UPDATE asset
-      SET checksum = candidates.new_checksum, "checksumAlgorithm" = ${ChecksumAlgorithm.sha1Path}
-      FROM candidates
-      WHERE asset.id = candidates.id AND candidates.rank = 1
-        AND asset."isExternal" AND asset."libraryId" IS NOT NULL
-        AND asset."checksumAlgorithm" = ${ChecksumAlgorithm.sha1File}
-        AND asset."originalPath" = candidates.original_path AND asset.checksum = candidates.old_checksum
-      RETURNING asset.id
+      SELECT ((SELECT count(*) FROM updated) +
+        (SELECT count(*) FROM candidates WHERE rank = 1 AND old_checksum = new_checksum
+          AND old_algorithm = ${ChecksumAlgorithm.sha1Path}))::int AS successful
     `.execute(this.db);
-    return result.rows.length;
+    return result.rows[0].successful;
   }
 
   async update(asset: Updateable<AssetTable> & { id: string }) {

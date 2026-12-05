@@ -8,6 +8,7 @@ import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetTable } from 'src/schema/tables/asset.table.js';
 import { BaseService } from 'src/services/base.service.js';
+import { hashAssetPath } from 'src/utils/checksum.js';
 import { mediumFactory, newMediumService } from 'test/medium.factory.js';
 import { factory } from 'test/small.factory.js';
 import { getKyselyDB } from 'test/utils.js';
@@ -76,6 +77,41 @@ const keyframeRow = (assetId: string, n: number) => ({
 });
 
 describe(AssetRepository.name, () => {
+  it('checks already-path-hashed rows and repairs incorrect path checksums', async () => {
+    const { ctx, sut } = setup();
+    const library = await newExternalLibrary(ctx);
+    const goodPath = '/图库/正常照片.jpg';
+    const badPath = '/图库/错误校验和.jpg';
+    const assets = await ctx.database
+      .insertInto('asset')
+      .values([
+        mediumFactory.assetInsert({
+          originalPath: goodPath,
+          ownerId: library.ownerId,
+          libraryId: library.id,
+          isExternal: true,
+          checksum: hashAssetPath(goodPath),
+          checksumAlgorithm: ChecksumAlgorithm.sha1Path,
+        }),
+        mediumFactory.assetInsert({
+          originalPath: badPath,
+          ownerId: library.ownerId,
+          libraryId: library.id,
+          isExternal: true,
+          checksum: Buffer.alloc(20, 42),
+          checksumAlgorithm: ChecksumAlgorithm.sha1Path,
+        }),
+      ])
+      .returningAll()
+      .execute();
+
+    expect(await sut.updateAllExternalToPathHash(assets)).toBe(2);
+    const rows = await ctx.database.selectFrom('asset').selectAll().where('libraryId', '=', library.id).execute();
+    expect(rows.find((row) => row.originalPath === goodPath)?.checksum).toEqual(hashAssetPath(goodPath));
+    expect(rows.find((row) => row.originalPath === badPath)?.checksum).toEqual(hashAssetPath(badPath));
+    expect(rows.every((row) => row.checksumAlgorithm === ChecksumAlgorithm.sha1Path)).toBe(true);
+  });
+
   it('backfills path checksums without changing duplicate or stale rows', async () => {
     const { ctx, sut } = setup();
     const library = await newExternalLibrary(ctx);

@@ -1033,6 +1033,7 @@ export enum DatabaseLock {
   VersionHistory = 500,
   CLIPDimSize = 512,
   Library = 1337,
+  ExternalLibraryPathChecksumBackfill = 1338,
   NightlyJobs = 600,
   PluginImport = 666,
   MediaLocation = 700,

@@ -233,7 +233,6 @@ const updatedConfig = Object.freeze<SystemConfig>({
     watch: {
       enabled: false,
     },
-    useContentHash: false,
   },
   user: {
     deleteDelay: 15,
@@ -284,6 +283,14 @@ describe(SystemConfigService.name, () => {
   });
 
   describe('getConfig', () => {
+    it('ignores the old external-library content hash setting', async () => {
+      mocks.config.getEnv.mockReturnValue(mockEnvData({ configFile: 'immich-config.json' }));
+      mocks.systemMetadata.readFile.mockResolvedValue(JSON.stringify({ library: { useContentHash: true } }));
+      const config = await sut.getAdminConfig();
+      expect(config.library).toEqual(defaults.library);
+      expect(config.library).not.toHaveProperty('useContentHash');
+    });
+
     it('should return the default config', async () => {
       mocks.systemMetadata.get.mockResolvedValue({});
 

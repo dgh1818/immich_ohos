@@ -19981,17 +19981,12 @@
           "scan": {
             "$ref": "#/components/schemas/AdminConfigLibraryScanDto"
           },
-          "useContentHash": {
-            "description": "Use content hash for external libraries",
-            "type": "boolean"
-          },
           "watch": {
             "$ref": "#/components/schemas/AdminConfigLibraryWatchDto"
           }
         },
         "required": [
           "scan",
-          "useContentHash",
           "watch"
         ],
         "type": "object"
@@ -23666,6 +23661,7 @@
           "AssetEmptyTrash",
           "AssetExtractMetadataQueueAll",
           "AssetExtractMetadata",
+          "AssetRepairExternalDuplicateDates",
           "AssetOhosLivePhotoRescan",
           "AssetFileMigration",
           "AssetGenerateThumbnailsQueueAll",
@@ -23687,6 +23683,7 @@
           "LibraryScanQueueAll",
           "LibraryBackfillChecksums",
           "LibraryBackfillPathChecksums",
+          "LibraryRepairDuplicatePaths",
           "HlsSessionCleanup",
           "MemoryCleanup",
           "MemoryGenerate",
@@ -34227,9 +34224,6 @@
           "image": {
             "$ref": "#/components/schemas/UserConfigImageDto"
           },
-          "library": {
-            "$ref": "#/components/schemas/UserConfigLibraryDto"
-          },
           "machineLearning": {
             "$ref": "#/components/schemas/UserConfigMachineLearningDto"
           },
@@ -34264,7 +34258,6 @@
         "required": [
           "ffmpeg",
           "image",
-          "library",
           "machineLearning",
           "map",
           "notifications",
@@ -34390,18 +34383,6 @@
           "fullsize",
           "preview",
           "thumbnail"
-        ],
-        "type": "object"
-      },
-      "UserConfigLibraryDto": {
-        "properties": {
-          "useContentHash": {
-            "description": "Use content hash for external libraries",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "useContentHash"
         ],
         "type": "object"
       },

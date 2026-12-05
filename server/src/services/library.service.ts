@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { R_OK } from 'node:constants';
 import { Stats } from 'node:fs';
-import path, { isAbsolute, normalize, parse } from 'node:path';
+import path, { isAbsolute, parse } from 'node:path';
 import picomatch from 'picomatch';
 import { JOBS_LIBRARY_PAGINATION_SIZE } from 'src/constants.js';
 import { StorageCore } from 'src/cores/storage.core.js';
@@ -34,11 +34,6 @@ import { AssetSyncResult } from 'src/repositories/library.repository.js';
 import { AssetTable } from 'src/schema/tables/asset.table.js';
 import { BaseService } from 'src/services/base.service.js';
 import type { JobOf } from 'src/types.js';
-import {
-  EXTERNAL_LIBRARY_IMAGE_HASH_BATCH_SIZE,
-  hashExternalFile,
-  queueExternalLibraryChecksumBackfill,
-} from 'src/utils/external-library-checksum.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, createLibraryMatcher, findOrFail, handlePromiseError } from 'src/utils/misc.js';
 
@@ -51,7 +46,7 @@ export class LibraryService extends BaseService {
   @OnEvent({ name: 'ConfigInit', workers: [ImmichWorker.Microservices] })
   async onConfigInit({
     newConfig: {
-      library: { watch, scan, useContentHash },
+      library: { watch, scan },
     },
   }: ArgOf<'ConfigInit'>) {
     // This ensures that library watching only occurs in one microservice
@@ -71,16 +66,10 @@ export class LibraryService extends BaseService {
         start: scan.enabled,
       });
 
-      if (useContentHash) {
-        await queueExternalLibraryChecksumBackfill(this.systemMetadataRepository, this.jobRepository);
-      } else {
-        // Resume any incomplete path checksum backfill (content to path conversion)
-        const pathState = await this.systemMetadataRepository.get(
-          SystemMetadataKey.ExternalLibraryPathChecksumBackfill,
-        );
-        if (pathState && !pathState.completedAt) {
-          await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums });
-        }
+      // Continue a migration from content checksums without reading media files.
+      const pathState = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryPathChecksumBackfill);
+      if (pathState && !pathState.completedAt) {
+        await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums });
       }
     }
 
@@ -90,7 +79,7 @@ export class LibraryService extends BaseService {
   }
 
   @OnEvent({ name: 'ConfigUpdate', server: true })
-  async onConfigUpdate({ newConfig: { library }, oldConfig }: ArgOf<'ConfigUpdate'>) {
+  async onConfigUpdate({ newConfig: { library } }: ArgOf<'ConfigUpdate'>) {
     if (!this.lock) {
       return;
     }
@@ -101,40 +90,12 @@ export class LibraryService extends BaseService {
       start: library.scan.enabled,
     });
 
-    // Detect useContentHash toggle change and trigger backfill
-    if (library.useContentHash !== oldConfig.library.useContentHash) {
-      if (library.useContentHash) {
-        // Toggled ON: path to content hash backfill
-        this.logger.log('External library content hash enabled, starting checksum backfill');
-        const startedAt = new Date().toISOString();
-        await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryChecksumBackfill, {
-          startedAt,
-          scanned: 0,
-          updated: 0,
-          duplicates: 0,
-          failed: 0,
-        });
-        await this.jobRepository.queue({
-          name: JobName.LibraryBackfillChecksums,
-          data: { backfillId: startedAt },
-        });
-      } else {
-        // Toggled OFF: content to path hash backfill
-        this.logger.log('External library content hash disabled, starting path checksum backfill');
-        await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryPathChecksumBackfill, {
-          startedAt: new Date().toISOString(),
-          scanned: 0,
-          updated: 0,
-          failed: 0,
-        });
-        await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums });
-      }
+    if (library.watch.enabled === this.watchLibraries) {
+      return;
     }
-    if (library.watch.enabled !== this.watchLibraries) {
-      // Watch configuration changed, update accordingly
-      this.watchLibraries = library.watch.enabled;
-      await (this.watchLibraries ? this.watchAll() : this.unwatchAll());
-    }
+    // Watch configuration changed, update accordingly
+    this.watchLibraries = library.watch.enabled;
+    await (this.watchLibraries ? this.watchAll() : this.unwatchAll());
   }
 
   private async watch(id: string): Promise<boolean> {
@@ -282,55 +243,6 @@ export class LibraryService extends BaseService {
     return JobStatus.Success;
   }
 
-  private async queueExternalLibraryImportBatches(
-    libraryId: string,
-    paths: string[],
-    baseProgressCounter: number,
-    useContentHash: boolean,
-  ) {
-    let queuedCount = 0;
-    let imagePaths: string[] = [];
-
-    const queueBatch = async (paths: string[]) => {
-      queuedCount += paths.length;
-      await this.jobRepository.queue({
-        name: JobName.LibrarySyncFiles,
-        data: {
-          libraryId,
-          paths,
-          progressCounter: baseProgressCounter + queuedCount,
-        },
-      });
-    };
-
-    if (!useContentHash) {
-      await queueBatch(paths);
-      return;
-    }
-
-    const flushImages = async () => {
-      if (imagePaths.length > 0) {
-        await queueBatch(imagePaths);
-        imagePaths = [];
-      }
-    };
-
-    for (const path of paths) {
-      if (mimeTypes.isVideo(path)) {
-        await flushImages();
-        await queueBatch([path]);
-        continue;
-      }
-
-      imagePaths.push(path);
-      if (imagePaths.length >= EXTERNAL_LIBRARY_IMAGE_HASH_BATCH_SIZE) {
-        await flushImages();
-      }
-    }
-
-    await flushImages();
-  }
-
   async create(dto: CreateLibraryDto): Promise<LibraryResponseDto> {
     const library = await this.libraryRepository.create({
       ownerId: dto.ownerId,
@@ -363,96 +275,19 @@ export class LibraryService extends BaseService {
       return JobStatus.Failed;
     }
 
-    const systemConfig = await this.getConfig({ withCache: true });
-    const useContentHash = systemConfig.library.useContentHash;
-
-    const assetIds: string[] = [];
     const assetImports: Insertable<AssetTable>[] = [];
-    const importAssets = async () => {
-      if (assetImports.length === 0) {
-        return;
-      }
-
-      const imports = assetImports.splice(0);
-      const fallbackToPathChecksum = (asset: Insertable<AssetTable>) => {
-        asset.checksum = this.cryptoRepository.hashSha1(`path:${asset.originalPath!}`);
-        asset.checksumAlgorithm = ChecksumAlgorithm.sha1Path;
-      };
-
-      if (useContentHash) {
-        // Keep one content checksum per owner for mobile deduplication and
-        // use path checksums for additional copies.
-        const checksums = imports.map((a) => a.checksum!);
-        const existingChecksums = await this.assetRepository.getExistingChecksums(library.ownerId, checksums);
-
-        let fallbackCount = 0;
-        const batchChecksums = new Set<string>();
-        for (const asset of imports) {
-          const b64 = asset.checksum!.toString('base64');
-          if (existingChecksums.has(b64) || batchChecksums.has(b64)) {
-            fallbackToPathChecksum(asset);
-            fallbackCount++;
-          } else {
-            batchChecksums.add(b64);
-          }
+    await Promise.all(
+      job.paths.map(async (path) => {
+        try {
+          const asset = await this.processEntity(path, library.ownerId, job.libraryId);
+          assetImports.push(asset);
+        } catch (error) {
+          this.logger.error(`Error processing ${path} for library ${job.libraryId}: ${error}`);
         }
+      }),
+    );
 
-        if (fallbackCount > 0) {
-          this.logger.debug(
-            `${fallbackCount} asset(s) in library ${job.libraryId} had duplicate content checksums, using path-based hash`,
-          );
-        }
-      }
-
-      let ids = await this.assetRepository.createAll(imports);
-      if (useContentHash && ids.length < imports.length) {
-        const importsByPath = new Map(imports.map((asset) => [asset.originalPath!, asset]));
-        const missingPaths = await this.assetRepository.filterNewExternalAssetPaths(
-          job.libraryId,
-          imports.map((asset) => asset.originalPath!),
-        );
-        const retryImports = missingPaths.flatMap((originalPath) => {
-          const asset = importsByPath.get(originalPath);
-          return asset ? [{ ...asset }] : [];
-        });
-
-        for (const asset of retryImports) {
-          fallbackToPathChecksum(asset);
-        }
-
-        if (retryImports.length > 0) {
-          const retryIds = await this.assetRepository.createAll(retryImports);
-          ids = [...ids, ...retryIds];
-          this.logger.debug(
-            `${retryImports.length} asset(s) in library ${job.libraryId} conflicted during insert, retried with path-based hash`,
-          );
-        }
-      }
-
-      assetIds.push(...ids);
-    };
-
-    for (const path of new Set(job.paths.map(normalize))) {
-      try {
-        const isVideo = mimeTypes.isVideo(path);
-        if (useContentHash && isVideo) {
-          await importAssets();
-        }
-
-        assetImports.push(await this.processEntity(path, library.ownerId, job.libraryId, useContentHash));
-
-        if (
-          (!useContentHash && assetImports.length >= 10) ||
-          (useContentHash && (isVideo || assetImports.length >= EXTERNAL_LIBRARY_IMAGE_HASH_BATCH_SIZE))
-        ) {
-          await importAssets();
-        }
-      } catch (error: any) {
-        this.logger.error(`Error processing ${path} for library ${job.libraryId}: ${error}`);
-      }
-    }
-
-    await importAssets();
+    const assetIds = await this.assetRepository.createAll(assetImports);
 
     const progressMessage =
       job.progressCounter && job.totalAssets
@@ -579,20 +414,15 @@ export class LibraryService extends BaseService {
     return JobStatus.Success;
   }
 
-  private async processEntity(filePath: string, ownerId: string, libraryId: string, useContentHash: boolean) {
+  private async processEntity(filePath: string, ownerId: string, libraryId: string) {
     const assetPath = path.normalize(filePath);
-    const { checksum, stat } = useContentHash
-      ? await hashExternalFile(assetPath, this.storageRepository, this.cryptoRepository)
-      : {
-          checksum: this.cryptoRepository.hashSha1(`path:${assetPath}`),
-          stat: await this.storageRepository.stat(assetPath),
-        };
+    const stat = await this.storageRepository.stat(assetPath);
 
     return {
       ownerId,
       libraryId,
-      checksum,
-      checksumAlgorithm: useContentHash ? ChecksumAlgorithm.sha1File : ChecksumAlgorithm.sha1Path,
+      checksum: this.cryptoRepository.hashSha1(`path:${assetPath}`),
+      checksumAlgorithm: ChecksumAlgorithm.sha1Path,
       originalPath: assetPath,
 
       fileCreatedAt: stat.mtime,
@@ -823,9 +653,6 @@ export class LibraryService extends BaseService {
 
     let importCount = 0;
     let crawlCount = 0;
-    const {
-      library: { useContentHash },
-    } = await this.getConfig({ withCache: true });
 
     this.logger.log(`Starting disk crawl of ${validImportPaths.length} import path(s) for library ${library.id}...`);
 
@@ -834,8 +661,16 @@ export class LibraryService extends BaseService {
       const paths = await this.assetRepository.filterNewExternalAssetPaths(library.id, pathBatch);
 
       if (paths.length > 0) {
-        await this.queueExternalLibraryImportBatches(library.id, paths, importCount, useContentHash);
         importCount += paths.length;
+
+        await this.jobRepository.queue({
+          name: JobName.LibrarySyncFiles,
+          data: {
+            libraryId: library.id,
+            paths,
+            progressCounter: crawlCount,
+          },
+        });
       }
 
       this.logger.log(
