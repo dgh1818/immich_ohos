@@ -1,3 +1,4 @@
+import { getQueueToken } from '@nestjs/bullmq';
 import { ModuleRef, Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import {
@@ -90,6 +91,33 @@ describe(ExternalLibraryChecksumService.name, () => {
     await expect(sut.handleBackfillChecksums()).resolves.toBe(JobStatus.Skipped);
     expect(mocks.crypto.hashFile).not.toHaveBeenCalled();
     expect(mocks.storage.stat).not.toHaveBeenCalled();
+  });
+
+  it('submits path audit and duplicate repair retries with their delays', async () => {
+    const reflector = new Reflector();
+    const queue = { add: vi.fn().mockResolvedValue(undefined), addBulk: vi.fn().mockResolvedValue(undefined) };
+    const moduleRef = {
+      get: (service: string | { prototype: object }) => {
+        if (service === Reflector) {
+          return reflector;
+        }
+        if (service === getQueueToken(QueueName.Library)) {
+          return queue;
+        }
+        return service === ExternalLibraryChecksumService
+          ? sut
+          : Object.create((service as { prototype: object }).prototype);
+      },
+    } as unknown as ModuleRef;
+    const jobs = new JobRepository(moduleRef, mocks.config as never, mocks.event as never, mocks.logger as never);
+    jobs.setup(services);
+
+    await jobs.queue({ name: JobName.LibraryBackfillPathChecksums, data: { delay: 1000 } });
+    await jobs.queue({ name: JobName.LibraryRepairDuplicatePaths, data: { delay: 300_000 } });
+
+    expect(queue.add).toHaveBeenCalledWith(JobName.LibraryBackfillPathChecksums, { delay: 1000 }, { delay: 1000 });
+    expect(queue.add).toHaveBeenCalledWith(JobName.LibraryRepairDuplicatePaths, { delay: 300_000 }, { delay: 300_000 });
+    expect(queue.addBulk).not.toHaveBeenCalled();
   });
 
   describe('handleBackfillPathChecksums', () => {
