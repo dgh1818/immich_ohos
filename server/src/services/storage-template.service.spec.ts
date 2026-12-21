@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Stats } from 'node:fs';
+import { normalize } from 'node:path';
 import { SystemConfig, defaults } from 'src/dtos/config.dto.js';
 import { AssetPathType, AssetType, JobName, JobStatus, SystemMetadataKey } from 'src/enum.js';
 import { StorageTemplateService } from 'src/services/storage-template.service.js';
@@ -738,7 +739,7 @@ describe(StorageTemplateService.name, () => {
     it('should skip when an asset already matches the template', async () => {
       const user = UserFactory.create();
       const asset = AssetFactory.from({
-        originalPath: `/data/library/${user.id}/2023/2023-02-23/asset-id.jpg`,
+        originalPath: normalize(`/data/library/${user.id}/2023/2023-02-23/asset-id.jpg`),
         originalFileName: 'asset-id.jpg',
         fileCreatedAt: new Date('2023-02-23T12:00:00.000Z'),
       })
@@ -767,7 +768,7 @@ describe(StorageTemplateService.name, () => {
     it('should skip when an asset is probably a duplicate', async () => {
       const user = UserFactory.create();
       const asset = AssetFactory.from({
-        originalPath: `/data/library/${user.id}/2023/2023-02-23/asset-id+1.jpg`,
+        originalPath: normalize(`/data/library/${user.id}/2023/2023-02-23/asset-id+1.jpg`),
         originalFileName: 'asset-id.jpg',
         fileCreatedAt: new Date('2023-02-23T12:00:00.000Z'),
       })

@@ -10,7 +10,6 @@ import {
   AssetType,
   AssetVisibility,
   AudioCodec,
-  ColorTransfer,
   Colorspace,
   ImageFormat,
   ImmichWorker,
@@ -19,7 +18,6 @@ import {
   QueueName,
   RawExtractedFormat,
   StorageFolder,
-  ToneMapping,
   TranscodeHardwareAcceleration,
   TranscodePolicy,
   TranscodeTarget,
@@ -519,15 +517,6 @@ export class MediaService extends BaseService {
       throw new Error(`Missing video metadata for asset ${asset.id}`);
     }
 
-    // DJI HLG frames are noticeably dark with Hable in our thumbnail pipeline.
-    // Use a brighter HDR-to-SDR curve just for these thumbnails, while respecting
-    // a disabled or explicitly selected non-Hable tone mapper.
-    const thumbnailFfmpeg =
-      ffmpeg.tonemap === ToneMapping.Hable &&
-      asset.originalFileName.toUpperCase().startsWith('DJI') &&
-      videoStream.colorTransfer === ColorTransfer.AribStdB67
-        ? { ...ffmpeg, tonemap: ToneMapping.Mobius }
-        : ffmpeg;
     const previewFile = this.getImageFile(asset, {
       fileType: AssetFileType.Preview,
       format: image.preview.format,
@@ -544,7 +533,7 @@ export class MediaService extends BaseService {
     });
     this.storageCore.ensureFolders(previewFile.path);
 
-    const command = ThumbnailConfig.create(thumbnailFfmpeg).getCommand(TranscodeTarget.Video, videoStream, undefined, format);
+    const command = ThumbnailConfig.create(ffmpeg).getCommand(TranscodeTarget.Video, videoStream, undefined, format);
     const frame = await this.mediaRepository.getVideoFrame(asset.originalPath, command);
     using bitmap = await this.mediaRepository.decodeImage(frame, {
       profile: image.colorspace,

@@ -34,7 +34,8 @@
             <SettingSwitch
               title={$t('admin.map_web_petal')}
               subtitle={$t('admin.map_web_petal_description')}
-              disabled={disabled || !configToEdit.map.enabled}
+              key="map.webUsePetalMap"
+              disabled={!configToEdit.map.enabled}
               bind:checked={configToEdit.map.webUsePetalMap}
             />
 
