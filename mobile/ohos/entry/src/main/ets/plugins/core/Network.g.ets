@@ -251,6 +251,8 @@ export abstract class NetworkApi {
 
   abstract setRequestHeaders(headers: Map<string, string>, serverUrls: Array<string>, token: string | undefined): void;
 
+  abstract clearCookies(): void;
+
   abstract getAppGroupId(): string;
   /** The codec used by NetworkApi. */
   static getCodec(): MessageCodec<Object> {
@@ -419,6 +421,27 @@ export abstract class NetworkApi {
               let res: Array<Object | null> = [];
               try {
                 api!.setRequestHeaders(args[0] as Map<string, string>, args[1] as Array<string>, args[2] as string | undefined);
+                res.push(null);
+              } catch (error) {
+                let wrappedError: Array<Object | null> = wrapError(error);
+                res = wrappedError;
+              }
+              reply.reply(res);
+            } });
+      } else {
+        channel.setMessageHandler(null);
+      }
+    }
+    {
+      let channel: BasicMessageChannel<Object> =
+          new BasicMessageChannel(
+              binaryMessenger, 'dev.flutter.pigeon.immich_mobile.NetworkApi.clearCookies' + separatedMessageChannelSuffix, NetworkApi.getCodec());
+      if (api != null) {
+        channel.setMessageHandler({
+            onMessage(message: Object, reply: Reply<Object>) {
+              let res: Array<Object | null> = [];
+              try {
+                api!.clearCookies();
                 res.push(null);
               } catch (error) {
                 let wrappedError: Array<Object | null> = wrapError(error);

@@ -9,6 +9,7 @@ import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/backup.repository.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/ohos_live_photo_checksum.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 
 @DriftAccessor()
 class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMixin {
@@ -58,6 +59,8 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
   /// - remainder: number of those assets that do not yet exist on the server for [userId]
   ///              (includes processing)
   /// - processing: number of those assets that are still preparing/have a null checksum
+  ///
+  /// Unsupported assets that are not on the server are left out.
   Future<({int total, int remainder, int processing})> getAllCounts(String userId) async {
     final remainderFilter = Platform.isOhos
         ? '''
@@ -88,6 +91,7 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
             WHERE laa.asset_id = lae.id
                 AND la.backup_selection = ?2
         )
+        AND (lae.unsupported = 0 OR rae.id IS NOT NULL)
         AND NOT EXISTS (
             SELECT 1
             FROM local_album_asset_entity laa
@@ -143,6 +147,7 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
             ) &
             lae.id.isNotInQuery(_getExcludedSubquery()),
       )
+      ..where((lae) => lae.unsupported.equals(false))
       ..orderBy([(localAsset) => OrderingTerm.desc(localAsset.createdAt)]);
 
     if (onlyHashed) {
@@ -150,5 +155,24 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
     }
 
     return query.map((localAsset) => localAsset.toDto()).get();
+  }
+
+  Future<bool> markIfUnsupported(String assetId, String extension) async {
+    // TODO: Move to a base backup service once the upload services are refactored
+    final supported = SettingsRepository.instance.appConfig.supportedFileExtensions;
+    if (supported == null || supported.contains(extension.toLowerCase())) {
+      return false;
+    }
+
+    await _db.managers.localAssetEntity
+        .filter((e) => e.id.equals(assetId))
+        .update((o) => o(unsupported: const Value(true)));
+    return true;
+  }
+
+  Future<void> clearUnsupported() {
+    return _db.managers.localAssetEntity
+        .filter((e) => e.unsupported.equals(true))
+        .update((o) => o(unsupported: const Value(false)));
   }
 }

@@ -1,4 +1,6 @@
 {
+  "strictTransportSecurity": { "includeSubDomains": false },
+  "referrerPolicy": { "policy": "same-origin" },
   "contentSecurityPolicy": {
     "directives": {
       "default-src": ["'self'"],
@@ -19,9 +21,10 @@
         "https://maprastertile-drcn.dbankcdn.cn"
       ],
       "worker-src": ["'self'", "blob:"],
-      "frame-src": ["'none'"],
+      "frame-src": ["'self'"],
       "object-src": ["'none'"],
-      "base-uri": ["'self'"]
+      "base-uri": ["'self'"],
+      "upgrade-insecure-requests": null
     }
   }
 }

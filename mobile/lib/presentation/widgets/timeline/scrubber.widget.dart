@@ -34,7 +34,7 @@ class Scrubber extends ConsumerStatefulWidget {
 
   final double bottomPadding;
 
-  final double? monthSegmentSnappingOffset;
+  final ValueChanged<Segment> scrollSegmentToTop;
 
   final bool snapToMonth;
 
@@ -47,7 +47,7 @@ class Scrubber extends ConsumerStatefulWidget {
     required this.timelineHeight,
     this.topPadding = 0,
     this.bottomPadding = 0,
-    this.monthSegmentSnappingOffset,
+    required this.scrollSegmentToTop,
     this.snapToMonth = true,
     this.hasAppBar = true,
     required this.child,
@@ -379,7 +379,7 @@ class ScrubberState extends ConsumerState<Scrubber> with TickerProviderStateMixi
       final layoutSegmentIndex = _findLayoutSegmentIndex(segment);
 
       if (layoutSegmentIndex >= 0) {
-        _scrollToLayoutSegment(layoutSegmentIndex);
+        widget.scrollSegmentToTop(widget.layoutSegments[layoutSegmentIndex]);
       }
     });
   }
@@ -391,16 +391,6 @@ class ScrubberState extends ConsumerState<Scrubber> with TickerProviderStateMixi
     });
   }
 
-  void _scrollToLayoutSegment(int layoutSegmentIndex) {
-    final layoutSegment = widget.layoutSegments[layoutSegmentIndex];
-    final maxScrollExtent = _scrollController.position.maxScrollExtent;
-    final viewportHeight = _scrollController.position.viewportDimension;
-
-    final targetScrollOffset = layoutSegment.startOffset;
-    final centeredOffset = targetScrollOffset - (viewportHeight / 4) + 100 + (widget.monthSegmentSnappingOffset ?? 0.0);
-
-    _scrollController.jumpTo(centeredOffset.clamp(0.0, maxScrollExtent));
-  }
 
   void _onDragEnd(DragEndDetails _) {
     unawaited(_labelAnimationController.reverse());

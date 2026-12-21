@@ -174,7 +174,7 @@ export const getForGenerateThumbnail = (asset: ReturnType<AssetFactory['build']>
   files: asset.files.map((file) => getDehydrated(file)),
   exifInfo: getDehydrated(asset.exifInfo),
   edits: asset.edits.map(({ action, parameters }) => ({ action, parameters })) as AssetEditActionItem[],
-  videoStream: null as (VideoStreamInfo & { timeBase: number }) | null,
+  videoStream: null as (VideoStreamInfo & { timeBase: number; timeBaseNum: number }) | null,
   audioStream: null as AudioStreamInfo | null,
   format: null as VideoFormat | null,
 });
@@ -189,6 +189,7 @@ export const getForDetectedFaces = (asset: ReturnType<AssetFactory['build']>) =>
   visibility: asset.visibility,
   exifInfo: getDehydrated(asset.exifInfo),
   faces: asset.faces.map((face) => getDehydrated(face)),
+  edits: asset.edits.map(({ action, parameters }) => ({ action, parameters })) as AssetEditActionItem[],
   previewFile: asset.files
     .filter((file) => file.type === AssetFileType.Preview)
     .toSorted((a) => (a.isEdited ? -1 : 1))

@@ -273,6 +273,10 @@ export class NetworkApiImpl extends NetworkApi {
     return 0;
   }
 
+  override clearCookies(): void {
+    this.setRequestHeaders(new Map<string, string>(), [], undefined);
+  }
+
   override getAppGroupId(): string {
     return this.ctx?.applicationInfo.name ?? '';
   }

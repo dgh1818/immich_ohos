@@ -30,8 +30,18 @@ class LocalImageRequest extends ImageRequest {
       isVideo: assetType == AssetType.video,
       preferEncoded: false,
     );
-    final frame = await _firstFrame(await _codecFromResponse(info));
-    return frame == null ? null : ImageInfo(image: frame.image, scale: scale);
+    if (info == null) {
+      return null;
+    }
+
+    try {
+      final frame = await _firstFrame(await _codecFromResponse(info));
+      return frame == null ? null : ImageInfo(image: frame.image, scale: scale);
+    } finally {
+      if (info['held'] == 1) {
+        unawaited(LocalImageApi().releaseHeldImage());
+      }
+    }
   }
 
   @override

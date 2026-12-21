@@ -90,7 +90,7 @@ void main() {
       final ids = List.generate(kCloudIdChunkSize + 1, (i) => 'asset-$i');
       when(
         () => mockNativeSyncApi.getCloudIdForAssetIds(any()),
-      ).thenThrow(PlatformException(code: kUnsupportedOSError));
+      ).thenThrow(PlatformException(code: 'UNSUPPORTED_OS'));
 
       await resolveCloudIds(mockNativeSyncApi, albumRepository, ids);
 

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:immich_mobile/domain/models/store.model.dart';
+import 'package:immich_mobile/entities/store.entity.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,9 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/asset_metadata.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart' hide AssetVisibility;
-import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/asset.service.dart';
-import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/extensions/network_capability_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
@@ -205,7 +205,7 @@ class ForegroundUploadService {
         try {
           final result = await _uploadSingleFile(
             resolvedFile,
-            deviceAssetId: fileId,
+            fileId: fileId,
             cancelToken: effectiveCancelToken,
             originalFileNameOverride: originalName,
             onProgress: (bytes, totalBytes) => onProgress?.call(fileId, bytes, totalBytes),
@@ -252,9 +252,6 @@ class ForegroundUploadService {
       final videoName = p.setExtension(imageName, p.extension(_fileNameFromUriOrPath(videoOriginalPath)));
       final contentIdentifier = embedded == null ? ohosLivePhotoContentIdentifier(imageOriginalPath) : null;
       final fields = {
-        // deviceAssetId/deviceId required by server v2.7.5 and below (drop in v4.0 per #27818).
-        'deviceAssetId': imageFileId,
-        'deviceId': Store.get(StoreKey.deviceId),
         'fileCreatedAt': imageStats.changed.toUtc().toIso8601String(),
         'fileModifiedAt': imageStats.modified.toUtc().toIso8601String(),
         'isFavorite': 'false',
@@ -443,12 +440,13 @@ class ForegroundUploadService {
       // Some apps (e.g. DJI/Fusion) return names without an extension; fall back to the asset name for those.
       final extension = p.extension(file.path).isNotEmpty ? p.extension(file.path) : p.extension(asset.name);
       final originalFileName = p.setExtension(fileName, extension);
-      final deviceId = Store.get(StoreKey.deviceId);
+      if (await _backupRepository.markIfUnsupported(asset.id, extension)) {
+        _logger.info("Skipping ${asset.id}, the server does not accept $originalFileName");
+        callbacks.onError?.call(asset.localId!, t.unsupported_file_type(file: originalFileName, type: extension));
+        return;
+      }
 
       final fields = {
-        // deviceAssetId/deviceId required by server v2.7.5 and below (drop in v4.0 per #27818).
-        'deviceAssetId': asset.localId!,
-        'deviceId': deviceId,
         'fileCreatedAt': asset.createdAt.toUtc().toIso8601String(),
         'fileModifiedAt': asset.updatedAt.toUtc().toIso8601String(),
         'isFavorite': asset.isFavorite.toString(),
@@ -610,7 +608,7 @@ class ForegroundUploadService {
 
   Future<UploadResult> _uploadSingleFile(
     File file, {
-    required String deviceAssetId,
+    required String fileId,
     required Completer<void>? cancelToken,
     String? originalFileNameOverride,
     void Function(int bytes, int totalBytes)? onProgress,
@@ -625,9 +623,6 @@ class ForegroundUploadService {
           : p.basename(file.path);
 
       final fields = {
-        // deviceAssetId/deviceId required by server v2.7.5 and below (drop in v4.0 per #27818).
-        'deviceAssetId': deviceAssetId,
-        'deviceId': Store.get(StoreKey.deviceId),
         'fileCreatedAt': fileCreatedAt.toUtc().toIso8601String(),
         'fileModifiedAt': fileModifiedAt.toUtc().toIso8601String(),
         'isFavorite': 'false',
@@ -640,7 +635,7 @@ class ForegroundUploadService {
         fields: fields,
         cancelToken: cancelToken,
         onProgress: onProgress,
-        logContext: 'shareIntent[$deviceAssetId]',
+        logContext: 'shareIntent[$fileId]',
       );
     } catch (e) {
       return UploadResult.error(errorMessage: e.toString());

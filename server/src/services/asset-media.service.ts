@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, InternalServerErrorException, NotFound
 import { basename, dirname, extname, join } from 'node:path';
 import sanitize from 'sanitize-filename';
 import { StorageCore } from 'src/cores/storage.core.js';
-import { Asset, AuthSharedLink } from 'src/database.js';
+import { Asset } from 'src/database.js';
 import {
   AssetBulkUploadCheckResponseDto,
   AssetMediaResponseDto,
@@ -32,10 +32,15 @@ import {
 import { AuthRequest } from 'src/middleware/auth.guard.js';
 import { BaseService } from 'src/services/base.service.js';
 import type { UploadFile, UploadRequest } from 'src/types.js';
-import { requireUploadAccess } from 'src/utils/access.js';
+import { requireLivePhotoAccess, requireQuota, requireUploadAccess } from 'src/utils/access.js';
 import { asUploadRequest, onBeforeLink } from 'src/utils/asset.util.js';
 import { isAssetChecksumConstraint } from 'src/utils/database.js';
-import { ImmichFileResponse, getFileNameWithoutExtension, getFilenameExtension } from 'src/utils/file.js';
+import {
+  ImmichFileResponse,
+  getDownloadFile,
+  getFileNameWithoutExtension,
+  getFilenameExtension,
+} from 'src/utils/file.js';
 import { encodeIsoGainmapJpeg, extractLegacyGainmap } from 'src/utils/hdr-gainmap.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { fromChecksum } from 'src/utils/request.js';
@@ -142,22 +147,10 @@ export class AssetMediaService extends BaseService {
         ids: [auth.user.id],
       });
 
-      this.requireQuota(auth, file.size);
+      requireQuota(auth, file.size);
 
       if (dto.livePhotoVideoId) {
-        if (auth.sharedLink) {
-          const ids = new Set([dto.livePhotoVideoId]);
-          const [assetIds1, assetIds2] = await Promise.all([
-            this.accessRepository.asset.checkSharedLinkAccess(auth.sharedLink.id, ids),
-            this.accessRepository.asset.checkOwnerAccess(auth.user.id, ids, false),
-          ]);
-
-          if (!assetIds1.intersection(assetIds2).has(dto.livePhotoVideoId)) {
-            throw new BadRequestException(`Not found or no ${Permission.AssetUpdate} permission`);
-          }
-        } else {
-          await this.requireAccess({ auth, permission: Permission.AssetUpdate, ids: [dto.livePhotoVideoId] });
-        }
+        await requireLivePhotoAccess(this.accessRepository, auth, dto.livePhotoVideoId);
         await onBeforeLink(
           { asset: this.assetRepository, event: this.eventRepository },
           { userId: auth.user.id, livePhotoVideoId: dto.livePhotoVideoId },
@@ -267,16 +260,18 @@ export class AssetMediaService extends BaseService {
   async downloadOriginal(auth: AuthDto, id: string, dto: AssetDownloadOriginalDto): Promise<ImmichFileResponse> {
     await this.requireAccess({ auth, permission: Permission.AssetDownload, ids: [id] });
 
+    const config = await this.getConfig({ withCache: true });
     const edited = isEditedOnly(auth, dto.edited);
-    const { originalPath, originalFileName, editedPath } = await this.assetRepository.getForOriginal(id, edited);
+    const asset = await this.assetRepository.getForOriginal(id, edited);
+    const { path, name, extension } = getDownloadFile(asset, config);
 
-    if (!edited && process.env.CUVA_TO_ISO_HDR === 'true' && mimeTypes.lookup(originalPath) === 'image/jpeg') {
+    if (!edited && process.env.CUVA_TO_ISO_HDR === 'true' && mimeTypes.lookup(path) === 'image/jpeg') {
       const asset = await this.assetRepository.getById(id, { exifInfo: true });
       const cuvaFile = asset ? await this.getCuvaIsoPath(asset) : null;
       if (cuvaFile) {
         return new ImmichFileResponse({
           path: cuvaFile.path,
-          fileName: originalFileName,
+          fileName: name + extension,
           contentType: mimeTypes.lookup(cuvaFile.path),
           cacheControl: CacheControl.PrivateWithCache,
           cleanup: cuvaFile.cleanup,
@@ -284,11 +279,10 @@ export class AssetMediaService extends BaseService {
       }
     }
 
-    const path = editedPath ?? originalPath!;
 
     return new ImmichFileResponse({
       path,
-      fileName: getFileNameWithoutExtension(originalFileName) + getFilenameExtension(path),
+      fileName: name + extension,
       contentType: mimeTypes.lookup(path),
       cacheControl: CacheControl.PrivateWithCache,
     });
@@ -300,10 +294,6 @@ export class AssetMediaService extends BaseService {
     dto: AssetMediaOptionsDto,
   ): Promise<ImmichFileResponse | AssetMediaRedirectResponse> {
     await this.requireAccess({ auth, permission: Permission.AssetView, ids: [id] });
-
-    if (dto.size === AssetMediaSize.Original) {
-      throw new BadRequestException('May not request original file');
-    }
 
     const edited = isEditedOnly(auth, dto.edited);
     const size = (dto.size ?? AssetMediaSize.THUMBNAIL) as unknown as AssetFileType;
@@ -381,32 +371,6 @@ export class AssetMediaService extends BaseService {
         };
       }),
     };
-  }
-
-  private async addToSharedLink(sharedLink: AuthSharedLink, assetId: string) {
-    if (!sharedLink.albumId) {
-      await this.sharedLinkRepository.addAssets(sharedLink.id, [assetId]);
-      return;
-    }
-
-    const album = await this.albumRepository.getById(sharedLink.albumId);
-    if (!album) {
-      return;
-    }
-
-    await this.albumRepository.addAssetIds(album.id, [assetId]);
-    const userIds = album.albumUsers.map(({ user }) => user.id);
-    await this.eventRepository.emit('AlbumUpdate', {
-      id: album.id,
-      userIds,
-      recipientIds: userIds,
-    });
-  }
-
-  private requireQuota(auth: AuthDto, size: number) {
-    if (auth.user.quotaSizeInBytes !== null && auth.user.quotaSizeInBytes < auth.user.quotaUsageInBytes + size) {
-      throw new BadRequestException('Quota has been exceeded!');
-    }
   }
 
   private async getCuvaIsoPath(

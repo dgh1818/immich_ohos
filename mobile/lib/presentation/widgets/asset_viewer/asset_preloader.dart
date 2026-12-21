@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/services/timeline.service.dart';
+import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/presentation/widgets/images/image_provider.dart';
 
 class AssetPreloader {
@@ -15,6 +16,7 @@ class AssetPreloader {
   Timer? _timer;
   ImageStream? _prevStream;
   ImageStream? _nextStream;
+  final _thumbnailStreams = <ImageStream>[];
 
   AssetPreloader({required this.timelineService, required this.mounted});
 
@@ -46,6 +48,10 @@ class AssetPreloader {
       }
       _prevStream?.removeListener(_dummyListener);
       _nextStream?.removeListener(_dummyListener);
+      for (final stream in _thumbnailStreams) {
+        stream.removeListener(_dummyListener);
+      }
+      _thumbnailStreams.clear();
       _prevStream = prev != null ? _resolveImage(prev, size, thumbnailSize, dynamicRangePolicy) : null;
       _nextStream = next != null ? _resolveImage(next, size, thumbnailSize, dynamicRangePolicy) : null;
     });
@@ -57,20 +63,34 @@ class AssetPreloader {
     Size? thumbnailSize,
     ui.ImageDynamicRangePolicy? dynamicRangePolicy,
   ) {
-    // Warm exactly the provider key the asset page resolves, including the
-    // source-preserving dynamic-range policy used by the visible image.
-    final provider = getFullImageProvider(
+    final decodedBytes = (asset.width ?? 0) * (asset.height ?? 0) * 4;
+    final previewOnly =
+        SettingsRepository.instance.appConfig.image.loadOriginal &&
+        asset.isImage &&
+        !asset.isAnimatedImage &&
+        decodedBytes > kLargeDecodedImageBytes;
+    if (previewOnly) {
+      final thumbnail = getThumbnailImageProvider(asset, remoteSize: thumbnailSize)?.resolve(ImageConfiguration.empty);
+      if (thumbnail != null) {
+        _thumbnailStreams.add(thumbnail..addListener(_dummyListener));
+      }
+    }
+    return getFullImageProvider(
       asset,
       size: size,
       remoteThumbnailSize: thumbnailSize,
+      previewOnly: previewOnly,
       dynamicRangePolicy: dynamicRangePolicy,
-    );
-    return provider.resolve(ImageConfiguration.empty)..addListener(_dummyListener);
+    ).resolve(ImageConfiguration.empty)..addListener(_dummyListener);
   }
 
   void dispose() {
     _timer?.cancel();
     _prevStream?.removeListener(_dummyListener);
     _nextStream?.removeListener(_dummyListener);
+    for (final stream in _thumbnailStreams) {
+      stream.removeListener(_dummyListener);
+    }
+    _thumbnailStreams.clear();
   }
 }

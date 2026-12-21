@@ -8,6 +8,7 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/models/user.model.dart';
 import 'package:immich_mobile/domain/services/user.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/models/auth/auth_state.model.dart';
 import 'package:immich_mobile/models/auth/login_response.model.dart';
 import 'package:immich_mobile/providers/api.provider.dart';
@@ -56,7 +57,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     this._ref,
   ) : super(
         const AuthState(
-          deviceId: "",
           userId: "",
           userEmail: "",
           name: '',
@@ -111,7 +111,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   Future<void> _cleanUp() async {
     state = const AuthState(
-      deviceId: "",
       userId: "",
       userEmail: "",
       name: '',
@@ -142,9 +141,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     final headerMap = _ref.read(appConfigProvider).network.customHeaders;
     final customHeaders = headerMap.isEmpty ? null : jsonEncode(headerMap);
     await _widgetService.writeCredentials(serverEndpoint, accessToken, customHeaders);
-
-    // Get the deviceid from the store if it exists, otherwise generate a new one
-    final String deviceId = Store.tryGet(StoreKey.deviceId) ?? await FlutterUdid.consistentUdid;
+    // OHOS live photo sidecars need a stable pairing ID across retries.
+    if (CurrentPlatform.isOhos && Store.tryGet(StoreKey.deviceId) == null) {
+      await Store.put(StoreKey.deviceId, await FlutterUdid.consistentUdid);
+    }
 
     UserDto? user = _userService.tryGetMyUser();
 
@@ -153,10 +153,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       if (serverUser == null) {
         _log.severe("Unable to get user information from the server.");
       } else {
-        // If the user information is successfully retrieved, update the store
-        // Due to the flow of the code, this will always happen on first login
         user = serverUser;
-        await Store.put(StoreKey.deviceId, deviceId);
       }
     } on ApiException catch (error, stackTrace) {
       if (error.code == 401) {
@@ -176,7 +173,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
 
     state = state.copyWith(
-      deviceId: deviceId,
       userId: user.id,
       userEmail: user.email,
       isAuthenticated: true,

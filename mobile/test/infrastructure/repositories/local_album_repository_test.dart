@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
+import 'package:immich_mobile/data/db/main/table/local/asset.drift.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
@@ -48,7 +49,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      final localAlbumRepo = mediumFactory.getRepository<LocalAlbumRepository>();
       final updatedAt = DateTime(2026);
       final album = mediumFactory.localAlbum(id: 'album', updatedAt: updatedAt, assetCount: 1);
       final asset = LocalAsset(

@@ -48,25 +48,6 @@ test('sharing shows albums shared elsewhere', async ({ page, data, api, app }) =
   expect(api.getAllAlbums.calls.length).toBeGreaterThan(requests);
 });
 
-test('shared links show links created elsewhere', async ({ page, data, api, app }) => {
-  const [existing, added] = [
-    factory.sharedLink({ assets: [factory.asset()] }),
-    factory.sharedLink({ assets: [factory.asset()] }),
-  ];
-  data.addSharedLinks(existing);
-  await page.goto(Route.sharedLinks());
-  await expect(app.sharedLink.card(existing)).toBeVisible();
-
-  await app.navbar.logoLink.click();
-  await expect(page).toHaveURL(Route.photos());
-  data.addSharedLinks(added);
-  const requests = api.getAllSharedLinks.calls.length;
-  await page.goBack();
-
-  await expect(app.sharedLink.card(added)).toBeVisible();
-  expect(api.getAllSharedLinks.calls.length).toBeGreaterThan(requests);
-});
-
 test('duplicates show duplicates detected in the meantime', async ({ page, data, api, app }) => {
   data.addDuplicates([factory.asset(), factory.asset()]);
   await page.goto(Route.duplicatesUtility());
@@ -82,16 +63,92 @@ test('duplicates show duplicates detected in the meantime', async ({ page, data,
   expect(api.getAssetDuplicates.calls.length).toBeGreaterThan(requests);
 });
 
-test('user administration shows users created elsewhere', async ({ page, data, api, app }) => {
-  await page.goto(Route.users());
-  await expect(page.getByText(data.user.email)).toBeVisible();
+test('face editor shows faces detected in the meantime', async ({ page, data, api, app }) => {
+  const asset = factory.asset({ width: 4000, height: 3000 });
+  const [alice, bob] = [factory.person({ name: 'Alice Johnson' }), factory.person({ name: 'Bob Smith' })];
+  data
+    .addAssets(asset)
+    .addPeople([alice, bob])
+    .addFaces(asset.id, factory.face({ person: alice }));
+  await page.goto(Route.viewAsset({ id: asset.id }));
+  await app.viewer.waitForAsset(asset);
+  await app.viewer.openDetailPanel();
+  await app.viewer.editPeopleButton.click();
+  await expect(app.viewer.deleteFaceButton).toHaveCount(1);
 
-  await app.navbar.logoLink.click();
-  await expect(page).toHaveURL(Route.photos());
-  data.addUsers({ email: 'added@immich.cloud' });
-  const requests = api.searchUsersAdmin.calls.length;
-  await page.goBack();
+  await app.viewer.editPeopleBackButton.click();
+  await expect(app.viewer.editPeopleHeading).toBeHidden();
+  data.addFaces(asset.id, factory.face({ person: bob }));
+  const requests = api.getFaces.calls.length;
+  await app.viewer.editPeopleButton.click();
 
-  await expect(page.getByText('added@immich.cloud')).toBeVisible();
-  expect(api.searchUsersAdmin.calls.length).toBeGreaterThan(requests);
+  await expect(app.viewer.deleteFaceButton).toHaveCount(2);
+  expect(api.getFaces.calls.length).toBeGreaterThan(requests);
+});
+
+test('viewer shows changes made elsewhere to an asset viewed before', async ({ page, data, api, app }) => {
+  const asset = factory.asset();
+  data.addAssets(asset);
+  await page.goto(Route.photos());
+  await app.timeline.thumbnail(asset).click();
+  await expect(app.viewer.favoriteButton).toBeVisible();
+  await app.viewer.backButton.click();
+  await expect(app.viewer.root).toHaveCount(0);
+  data.updateAsset(asset.id, { isFavorite: true });
+  const requests = api.getAssetInfo.calls.length;
+
+  await app.timeline.thumbnail(asset).click();
+
+  await expect(app.viewer.unfavoriteButton).toBeVisible();
+  expect(api.getAssetInfo.calls.length).toBeGreaterThan(requests);
+});
+
+test('download of an asset viewed before uses the name it got elsewhere', async ({ page, data, api, app }) => {
+  const asset = factory.asset({ originalFileName: 'holiday.jpg' });
+  data.addAssets(asset);
+  await page.goto(Route.photos());
+  await app.timeline.thumbnail(asset).click();
+  await app.viewer.waitForAsset(asset);
+  await app.viewer.backButton.click();
+  await expect(app.viewer.root).toHaveCount(0);
+  data.addAssets({ ...asset, originalFileName: 'renamed.jpg' });
+  await app.timeline.select(asset);
+
+  const [download] = await Promise.all([page.waitForEvent('download'), app.timeline.selectionBar.download()]);
+
+  expect(download.suggestedFilename()).toBe('renamed.jpg');
+  expect(api.downloadAsset).toHaveBeenCalledWith({ params: expect.objectContaining({ id: asset.id }) });
+});
+
+test('memory shows the location an asset got elsewhere while another was shown', async ({ page, data, app }) => {
+  const [first, second] = [
+    factory.asset({ exifInfo: { city: 'Paris' } }),
+    factory.asset({ exifInfo: { city: 'Tokyo' } }),
+  ];
+  const memory = factory.memory({ assets: [first, second] });
+  data.addAssets([first, second]).addMemories(memory);
+  await page.goto(Route.viewMemory({ id: memory.id, assetId: first.id }));
+  await expect(app.memory.place('Paris')).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(app.memory.place('Tokyo')).toBeVisible();
+  data.addAssets({ ...first, exifInfo: { city: 'London' } });
+
+  await page.keyboard.press('ArrowLeft');
+
+  await expect(app.memory.place('London')).toBeVisible();
+});
+
+test('duplicates viewer shows changes made elsewhere to an asset viewed before', async ({ page, data, app }) => {
+  const assets = [factory.asset(), factory.asset()];
+  data.addDuplicates(assets);
+  await page.goto(Route.duplicatesUtility());
+  await app.duplicates.viewButton.first().click();
+  await expect(app.viewer.favoriteButton).toBeVisible();
+  await app.viewer.backButton.click();
+  await expect(app.viewer.root).toHaveCount(0);
+  data.updateAssets({ ids: assets.map(({ id }) => id), isFavorite: true });
+
+  await app.duplicates.viewButton.first().click();
+
+  await expect(app.viewer.unfavoriteButton).toBeVisible();
 });

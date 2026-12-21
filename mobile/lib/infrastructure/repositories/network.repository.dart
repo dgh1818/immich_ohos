@@ -65,4 +65,7 @@ class NetworkRepository {
   ///
   /// Must call [init] before using this method.
   static http.Client get client => _client!;
+
+  @visibleForTesting
+  static set client(http.Client client) => _client = client;
 }

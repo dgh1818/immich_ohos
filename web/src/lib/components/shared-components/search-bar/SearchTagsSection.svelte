@@ -2,10 +2,10 @@
   import Combobox, { type ComboBoxOption } from '#lib/components/shared-components/Combobox.svelte';
   import { authManager } from '#lib/managers/auth-manager.svelte.ts';
   import { searchManager } from '#lib/managers/search-manager.svelte.ts';
-  import { getAllTags, type TagResponseDto } from '@immich/sdk';
+  import { createQuery } from '#lib/queries/client.ts';
+  import { getAllTagsQuery } from '#lib/queries/tag.query.ts';
   import { Button, Text } from '@immich/ui';
   import { mdiClose } from '@mdi/js';
-  import { onMount } from 'svelte';
   import { t } from 'svelte-i18n';
   import { SvelteSet } from 'svelte/reactivity';
   import SearchButton from './SearchButton.svelte';
@@ -13,25 +13,16 @@
 
   interface Props {
     title: string | undefined;
-    parentPromise: Promise<TagResponseDto[]> | undefined;
   }
 
-  // eslint-disable-next-line no-useless-assignment
-  let { title = $bindable(), parentPromise }: Props = $props();
+  let { title = $bindable() }: Props = $props();
 
   let container = $state<HTMLDivElement>();
   let selectedTags = $derived(searchManager.filter.tagIds);
-  let allTags: TagResponseDto[] = $state([]);
+  const query = createQuery(getAllTagsQuery);
+  const allTags = $derived(query.data ?? []);
   let tagMap = $derived(Object.fromEntries(allTags.map((tag) => [tag.id, tag])));
   let selectedOption = $state(undefined);
-
-  onMount(() => {
-    if (parentPromise) {
-      void parentPromise.then((res) => (allTags = res));
-    } else {
-      void getAllTags().then((res) => (allTags = res));
-    }
-  });
 
   const handleSelect = (option?: ComboBoxOption) => {
     if (!option || !option.id || selectedTags === null) {
@@ -90,7 +81,8 @@
               variant="outline"
               onclick={() => handleRemove(tagId)}
               trailingIcon={mdiClose}
-              >{tag.value}
+            >
+              {tag.value}
             </Button>
           {/if}
         {/each}
@@ -98,8 +90,9 @@
     {/if}
 
     <div class="flex flex-wrap gap-2 pt-5">
-      <SearchButton checked active={selectedTags === null} onclick={handleToggleUntagged}>{$t('untagged')}</SearchButton
-      >
+      <SearchButton checked active={selectedTags === null} onclick={handleToggleUntagged}>
+        {$t('untagged')}
+      </SearchButton>
     </div>
   </div>
 {/if}

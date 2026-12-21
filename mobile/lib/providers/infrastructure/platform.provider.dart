@@ -8,7 +8,6 @@ import 'package:immich_mobile/platform/local_image_api.g.dart';
 import 'package:immich_mobile/platform/local_image_api_ohos.g.dart';
 import 'package:immich_mobile/platform/native_sync_api_ohos.g.dart';
 import 'package:immich_mobile/platform/network_api.g.dart';
-import 'package:immich_mobile/platform/passkey_api.g.dart';
 import 'package:immich_mobile/platform/permission_api.g.dart';
 import 'package:immich_mobile/platform/remote_image_api.g.dart';
 import 'package:immich_mobile/platform/remote_image_api_ohos.g.dart';
@@ -24,8 +23,6 @@ final nativeSyncApiProvider = Provider<NativeSyncApiOhos>((_) => NativeSyncApiOh
 final permissionApiProvider = Provider<PermissionApi>((_) => PermissionApi());
 
 final connectivityApiProvider = Provider<ConnectivityApi>((_) => ConnectivityApi());
-
-final passkeyHostApiProvider = Provider<PasskeyHostApi>((_) => PasskeyHostApi());
 
 // Both clients use the same arguments. Widen the standard client's integer
 // maps so callers can also read OHOS metadata such as the boolean isHdr.

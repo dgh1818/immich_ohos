@@ -5,6 +5,21 @@ import 'package:immich_mobile/utils/openapi_patching.dart';
 import 'package:openapi/api.dart';
 
 void main() {
+  test('official server configuration omits OHOS extensions', () {
+    for (final name in ['PublicConfigMapDto', 'UserConfigMapDto', 'AdminConfigMapDto']) {
+      final map = <String, dynamic>{};
+      upgradeDto(map, name);
+      expect(map['webUsePetalMap'], isFalse);
+      map['webUsePetalMap'] = true;
+      upgradeDto(map, name);
+      expect(map['webUsePetalMap'], isTrue);
+    }
+    final config = <String, dynamic>{};
+    upgradeDto(config, 'UserConfigDto');
+    expect(config['library']['useContentHash'], isFalse);
+  });
+
+
   group('Test OpenApi Patching', () {
     test('upgradeDto', () {
       dynamic value;

@@ -23,6 +23,7 @@ import 'package:immich_mobile/widgets/common/immich_toast.dart';
 import 'package:immich_mobile/widgets/map/map_theme_override.dart';
 import 'package:immich_mobile/widgets/map/positioned_asset_marker_icon.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:immich_mobile/providers/infrastructure/map.provider.dart';
 import 'package:flutter/foundation.dart';
@@ -84,6 +85,7 @@ class _MapViewState extends ConsumerState<MapView> {
   final ValueNotifier<_MapSelectedMarker?> _pinnedMarker = ValueNotifier(null);
   final ValueNotifier<_MapSelectedMarker?> _selectedMarker = ValueNotifier(null);
   StreamSubscription? _eventSubscription;
+  MapAttribution? _attribution;
 
   DriftMapSelectedAsset? _pinnedAsset;
   DriftMapSelectedAsset? _pendingSelectedAsset;
@@ -148,7 +150,7 @@ class _MapViewState extends ConsumerState<MapView> {
 
   void _onEvent(_) => _debouncer.run(() => setBounds(forceReload: true));
 
-  Future<void> onMapReady() async {
+  Future<void> onMapReady(String style) async {
     final controller = mapController;
     if (controller == null) {
       return;
@@ -160,6 +162,9 @@ class _MapViewState extends ConsumerState<MapView> {
         const CustomSourceProperties(data: {'type': 'FeatureCollection', 'features': []}),
       );
     }
+    // Start the fetch as soon as possible
+    final attributionLoaded = MapUtils.getAttribution(style);
+
 
     if (Platform.isAndroid) {
       await controller.addCircleLayer(
@@ -190,6 +195,11 @@ class _MapViewState extends ConsumerState<MapView> {
     unawaited(_updatePinnedMarkerPosition(shouldAnimate: false));
     unawaited(_updateSelectedMarkerPosition(shouldAnimate: false));
     unawaited(_reanchorActiveAssetForViewport());
+
+    final attribution = await attributionLoaded;
+    if (mounted) {
+      setState(() => _attribution = attribution);
+    }
   }
 
   void onMapMoved() {
@@ -484,9 +494,10 @@ class _MapViewState extends ConsumerState<MapView> {
             },
             child: MapBottomSheet(onScrollAssetChanged: widget.onTimelineAssetChanged),
           ),
-        _DynamicMyLocationButton(
+        _DynamicBottomButtons(
           onZoomToLocation: onZoomToLocation,
           bottomSheetOffset: widget.showTimelineSheet ? bottomSheetOffset : null,
+          attribution: _attribution,
         ),
       ],
     );
@@ -500,7 +511,7 @@ class _Map extends StatelessWidget {
 
   final MapCreatedCallback onMapCreated;
 
-  final VoidCallback onMapReady;
+  final ValueChanged<String> onMapReady;
 
   @override
   Widget build(BuildContext context) {
@@ -523,20 +534,25 @@ class _Map extends StatelessWidget {
           trackCameraPosition: true,
           styleString: style,
           onMapCreated: onMapCreated,
-          onStyleLoadedCallback: onMapReady,
-          attributionButtonPosition: AttributionButtonPosition.topRight,
-          attributionButtonMargins: const Point(8, kToolbarHeight),
+          onStyleLoadedCallback: () => onMapReady(style),
+          // Hide offscreen so we can draw our own
+          attributionButtonMargins: const Point(-200, 0),
         ),
       ),
     );
   }
 }
 
-class _DynamicMyLocationButton extends StatelessWidget {
-  const _DynamicMyLocationButton({required this.onZoomToLocation, required this.bottomSheetOffset});
+class _DynamicBottomButtons extends StatelessWidget {
+  const _DynamicBottomButtons({
+    required this.onZoomToLocation,
+    required this.bottomSheetOffset,
+    required this.attribution,
+  });
 
   final VoidCallback onZoomToLocation;
   final ValueListenable<double>? bottomSheetOffset;
+  final MapAttribution? attribution;
 
   @override
   Widget build(BuildContext context) {
@@ -561,15 +577,22 @@ class _DynamicMyLocationButton extends StatelessWidget {
       valueListenable: bottomSheetOffset,
       builder: (context, offset, child) {
         return Positioned(
-          right: right,
-          bottom: context.height * (offset - 0.02) + context.padding.bottom + tabletBottomOffset,
+          left: 20,
+          right: 20,
+          bottom: context.height * (offset - 0.02) + context.padding.bottom,
           child: AnimatedOpacity(
             opacity: offset < 0.8 ? 1 : 0,
             duration: const Duration(milliseconds: 150),
-            child: ElevatedButton(
-              onPressed: onZoomToLocation,
-              style: ElevatedButton.styleFrom(shape: const CircleBorder()),
-              child: const Icon(Icons.my_location),
+            child: Row(
+              children: [
+                if (attribution case final attribution?) _AttributionButton(attribution: attribution),
+                const Spacer(),
+                ElevatedButton(
+                  onPressed: onZoomToLocation,
+                  style: ElevatedButton.styleFrom(shape: const CircleBorder()),
+                  child: const Icon(Icons.my_location),
+                ),
+              ],
             ),
           ),
         );
@@ -584,4 +607,64 @@ class _MapSelectedMarker {
   final bool shouldAnimate;
 
   const _MapSelectedMarker({required this.point, required this.asset, required this.shouldAnimate});
+}
+
+class _AttributionButton extends StatefulWidget {
+  const _AttributionButton({required this.attribution});
+
+  final MapAttribution attribution;
+
+  @override
+  State<_AttributionButton> createState() => _AttributionButtonState();
+}
+
+class _AttributionButtonState extends State<_AttributionButton> {
+  // OSM's attribution guidelines require it to be visible by default
+  bool _expanded = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final (:text, :url) = widget.attribution;
+    return TapRegion(
+      // Any interaction outside of the popup causes it to close
+      onTapOutside: _expanded ? (_) => setState(() => _expanded = false) : null,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ElevatedButton(
+            onPressed: () => setState(() => _expanded = !_expanded),
+            style: ElevatedButton.styleFrom(shape: const CircleBorder()),
+            child: const Icon(Icons.info_outline),
+          ),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 100),
+            child: _expanded
+                ? Material(
+                    // Without a key the transition remotes pill instantly instead of fading it out
+                    key: const ValueKey('attribution'),
+                    color: context.colorScheme.surfaceContainerLow,
+                    elevation: 1,
+                    shape: const StadiumBorder(),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: context.width / 2),
+                      child: TextButton(
+                        onPressed: url == null
+                            ? null
+                            : () => unawaited(launchUrl(url, mode: LaunchMode.externalApplication)),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          minimumSize: const Size(0, 40),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          disabledForegroundColor: context.colorScheme.onSurface,
+                        ),
+                        child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
 }

@@ -241,6 +241,13 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
     _handleCasting();
   }
 
+  void _onClosed() {
+    final asset = ref.read(timelineServiceProvider).getAssetSafe(_pageController.page?.round() ?? _currentPage);
+    if (asset != null) {
+      EventStream.shared.emit(ViewerClosedEvent(asset));
+    }
+  }
+
   Future<void> _onAssetChanged(int index) async {
     if (!_canUseRef) {
       return;
@@ -610,6 +617,8 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
                 onNotification: _onScrollEnd,
                 child: PhotoViewGestureDetectorScope(
                   axis: Axis.horizontal,
+                child: PopScope(
+                  onPopInvokedWithResult: (didPop, _) => didPop ? _onClosed() : null,
                   child: PageView.builder(
                     controller: _pageController,
                     physics: isZoomed
@@ -622,6 +631,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
                         AssetPage(index: index, heroOffset: _heroOffset, onTapNavigate: _onTapNavigate),
                   ),
                 ),
+              ),
               ),
               if (!CurrentPlatform.isIOS)
                 IgnorePointer(

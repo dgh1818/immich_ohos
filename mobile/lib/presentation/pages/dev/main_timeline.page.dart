@@ -8,7 +8,6 @@ import 'package:immich_mobile/presentation/widgets/feature_message/feature_messa
 import 'package:immich_mobile/presentation/widgets/memory/memory_lane.widget.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
 import 'package:immich_mobile/providers/feature_message.provider.dart';
-import 'package:immich_mobile/providers/infrastructure/memory.provider.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/widgets/common/immich_sliver_app_bar.dart';
 import 'package:immich_mobile/widgets/settings/ohos_live_photo_hint.dart';
@@ -47,7 +46,6 @@ class _MainTimelinePageState extends ConsumerState<MainTimelinePage> {
 
   @override
   Widget build(BuildContext context) {
-    final hasMemories = ref.watch(memoryLaneProvider.select((state) => state.value?.isNotEmpty ?? false));
     const actionTop = 30.0;
     const actionButtonSize = 48.0;
     const uploadIconSize = 30.0;
@@ -97,7 +95,6 @@ class _MainTimelinePageState extends ConsumerState<MainTimelinePage> {
                 ? const ImmichSliverAppBar(floating: true, pinned: false, snap: false, transparent: true)
                 : const ImmichSliverAppBar(floating: true, pinned: false, snap: false),
             topSliverWidget: const SliverToBoxAdapter(child: MemoryLane()),
-            topSliverWidgetHeight: hasMemories ? 200 : 0,
             showStorageIndicator: true,
           ),
         ),
