@@ -527,7 +527,7 @@ export class MetadataService extends BaseService {
 
     const isRaw = asset.type === AssetType.Image && mimeTypes.isRaw(asset.originalPath);
     const [exifResult, stats, dimensions] = await Promise.all([
-      this.getExifTags(asset),
+      this.getExifTags(asset, data.lightVideoMetadata && asset.type === AssetType.Video),
       this.storageRepository.stat(asset.originalPath),
       // The EXIF dimensions of RAW files are unreliable as they can hold the size of a preview or padding
       isRaw ? this.mediaRepository.getImageMetadata(asset.originalPath).catch(() => null) : null,
@@ -864,18 +864,18 @@ export class MetadataService extends BaseService {
     return candidates;
   }
 
-  private async getExifTags(asset: { originalPath: string; files: AssetFile[]; type: AssetType }) {
+  private async getExifTags(asset: { originalPath: string; files: AssetFile[]; type: AssetType }, lightVideoMetadata = false) {
     const { sidecarFile } = getAssetFiles(asset.files);
     const isVideo = asset.type === AssetType.Video;
     const isGif = asset.originalPath.toLowerCase().endsWith('.gif');
     const shouldProbe = isVideo || isGif;
 
     const [mediaTags, sidecarTags, videoResult] = await Promise.all([
-      // For videos, skip exiftool entirely — ffprobe provides all needed metadata
-      // in seconds, avoiding the 120s+ timeout with exiftool -ee on large files.
-      this.metadataRepository.readTags(asset.originalPath),
+      lightVideoMetadata
+        ? this.metadataRepository.readTags(asset.originalPath, true)
+        : this.metadataRepository.readTags(asset.originalPath),
       sidecarFile ? this.metadataRepository.readTags(sidecarFile.path) : null,
-      shouldProbe ? this.getVideoTags(asset.originalPath) : null,
+      shouldProbe ? this.getVideoTags(asset.originalPath, lightVideoMetadata) : null,
     ]);
 
     // prefer dates from sidecar tags
@@ -1441,11 +1441,12 @@ export class MetadataService extends BaseService {
    *
    * Parses QuickTime / ISO 6709 format tags into ImmichTags-compatible fields.
    */
-  private async getVideoTags(originalPath: string) {
+  private async getVideoTags(originalPath: string, skipPackets = false) {
     const { videoStreams, audioStreams, format, formatTags } = await this.mediaRepository.probe(originalPath);
     const video = videoStreams[0];
     const audio = audioStreams[0];
-    const packets = video?.timeBase ? await this.mediaRepository.probePackets(originalPath, video.index) : null;
+    const packets =
+      !skipPackets && video?.timeBase ? await this.mediaRepository.probePackets(originalPath, video.index) : null;
 
     const tags: Partial<ImmichTags> = {};
 

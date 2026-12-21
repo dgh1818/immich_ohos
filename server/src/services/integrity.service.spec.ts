@@ -47,6 +47,7 @@ describe(IntegrityService.name, () => {
       },
     );
   });
+
   describe('handleUntrackedRefresh', () => {
     beforeEach(() => {
       mocks.integrityReport.getTrackedPaths.mockResolvedValue([]);

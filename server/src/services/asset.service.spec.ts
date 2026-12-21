@@ -770,7 +770,7 @@ describe(AssetService.name, () => {
 
       expect(mocks.job.queue.mock.calls).toEqual([
         [{ name: JobName.AssetDelete, data: { id: motionAsset.id, deleteOnDisk } }],
-        [{ name: JobName.FileDelete, data: { files: deleteOnDisk ? [asset.files[0].path, asset.originalPath] : [] } }],
+        ...(deleteOnDisk ? [[{ name: JobName.FileDelete, data: { files: [asset.files[0].path, asset.originalPath] } }]] : []),
       ]);
     });
 
@@ -856,6 +856,16 @@ describe(AssetService.name, () => {
 
       expect(mocks.job.queueAll).toHaveBeenCalledWith([
         { name: JobName.AssetExtractMetadata, data: { id: 'asset-1' } },
+      ]);
+    });
+
+    it('should queue a lightweight video metadata refresh explicitly', async () => {
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+
+      await sut.run(authStub.admin, { assetIds: ['asset-1'], name: AssetJobName.REFRESH_METADATA_LIGHT });
+
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        { name: JobName.AssetExtractMetadata, data: { id: 'asset-1', lightVideoMetadata: true } },
       ]);
     });
 

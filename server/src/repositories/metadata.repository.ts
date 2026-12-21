@@ -205,11 +205,16 @@ export class MetadataRepository {
     await this.exiftool.end();
   }
 
-  readTags(path: string): Promise<ImmichTags> {
-    const options: ReadTaskOptions | undefined = mimeTypes.isVideo(path) ? { readArgs: [...ignoreJsonGroupArgs, '-ee'] } : undefined;
+  readTags(path: string, skipEmbedded = false, strict = false): Promise<ImmichTags> {
+    const options: ReadTaskOptions | undefined = mimeTypes.isVideo(path) && !skipEmbedded
+      ? { readArgs: [...ignoreJsonGroupArgs, '-ee'] }
+      : undefined;
 
     return this.exiftool.read(path, options).catch((error) => {
       this.logger.warn(`Error reading exif data (${path}): ${error}\n${error?.stack}`);
+      if (strict) {
+        throw error;
+      }
       return {};
     }) as Promise<ImmichTags>;
   }

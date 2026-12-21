@@ -357,7 +357,7 @@ export type JobItem =
 
   // Metadata Extraction
   | { name: JobName.AssetExtractMetadataQueueAll; data: IBaseJob }
-  | { name: JobName.AssetExtractMetadata; data: IEntityJob }
+  | { name: JobName.AssetExtractMetadata; data: IEntityJob & { lightVideoMetadata?: boolean } }
   | { name: JobName.AssetOhosLivePhotoRescan; data?: IOhosLivePhotoRescanJob }
 
   // Notifications
