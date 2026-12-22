@@ -358,6 +358,7 @@ export type JobItem =
   // Metadata Extraction
   | { name: JobName.AssetExtractMetadataQueueAll; data: IBaseJob }
   | { name: JobName.AssetExtractMetadata; data: IEntityJob & { lightVideoMetadata?: boolean } }
+  | { name: JobName.AssetRepairExternalDuplicateDates; data: IEntityJob }
   | { name: JobName.AssetOhosLivePhotoRescan; data?: IOhosLivePhotoRescanJob }
 
   // Notifications
@@ -414,7 +415,8 @@ export type JobItem =
   | { name: JobName.LibraryScanQueueAll; data?: IBaseJob }
   | { name: JobName.LibraryDeleteCheck; data: IBaseJob }
   | { name: JobName.LibraryBackfillChecksums; data?: ILibraryChecksumBackfillJob }
-  | { name: JobName.LibraryBackfillPathChecksums; data?: IBaseJob }
+  | { name: JobName.LibraryBackfillPathChecksums; data?: IDelayedJob }
+  | { name: JobName.LibraryRepairDuplicatePaths; data?: IDelayedJob }
 
   // Notification
   | { name: JobName.SendMail; data: IEmailJob }
@@ -623,6 +625,19 @@ export type MemoriesState = {
 };
 export type MediaLocation = { location: string };
 
+export type ExternalDuplicateReparseItem = {
+  id: string;
+  originalPath: string;
+  fileCreatedAt: string;
+  localDateTime: string;
+  dateTimeOriginal: string | null;
+  timeZone: string | null;
+};
+export type ExternalDuplicateReparseState = {
+  pending: ExternalDuplicateReparseItem[];
+  skipped?: { id: string; reason: string }[];
+};
+
 export interface SystemMetadata extends Record<SystemMetadataKey, Record<string, any>> {
   [SystemMetadataKey.AdminOnboarding]: { isOnboarded: boolean };
   [SystemMetadataKey.FacialRecognitionState]: { lastRun?: string };
@@ -631,6 +646,15 @@ export interface SystemMetadata extends Record<SystemMetadataKey, Record<string,
   [SystemMetadataKey.MediaLocation]: MediaLocation;
   [SystemMetadataKey.ExternalLibraryChecksumBackfill]: ExternalLibraryChecksumBackfillState;
   [SystemMetadataKey.ExternalLibraryPathChecksumBackfill]: ExternalLibraryPathChecksumBackfillState;
+  [SystemMetadataKey.ExternalLibraryDuplicateRepair]: {
+    complete: boolean;
+    checkedAt: string;
+    candidates: number;
+    selected: number;
+    refresh: number;
+    remaining: number;
+  };
+  [SystemMetadataKey.ExternalLibraryDuplicateReparse]: ExternalDuplicateReparseState;
   [SystemMetadataKey.StorageTemplateMigration]: StorageTemplateMigrationState;
   [SystemMetadataKey.Setup]: { isComplete: true };
   [SystemMetadataKey.ReverseGeocodingState]: { lastUpdate?: string; lastImportFileName?: string };

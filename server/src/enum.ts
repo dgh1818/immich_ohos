@@ -402,6 +402,8 @@ export enum SystemMetadataKey {
   MemoriesState = 'memories-state',
   ExternalLibraryChecksumBackfill = 'external-library-checksum-backfill-v3',
   ExternalLibraryPathChecksumBackfill = 'external-library-path-checksum-backfill',
+  ExternalLibraryDuplicateRepair = 'external-library-duplicate-repair-v1',
+  ExternalLibraryDuplicateReparse = 'external-library-duplicate-reparse-v1',
   StorageTemplateMigration = 'storage-template-migration',
   AdminOnboarding = 'admin-onboarding',
   MaintenanceMode = 'maintenance-mode',
@@ -932,6 +934,7 @@ export enum JobName {
   AssetEmptyTrash = 'AssetEmptyTrash',
   AssetExtractMetadataQueueAll = 'AssetExtractMetadataQueueAll',
   AssetExtractMetadata = 'AssetExtractMetadata',
+  AssetRepairExternalDuplicateDates = 'AssetRepairExternalDuplicateDates',
   AssetOhosLivePhotoRescan = 'AssetOhosLivePhotoRescan',
   AssetFileMigration = 'AssetFileMigration',
   AssetGenerateThumbnailsQueueAll = 'AssetGenerateThumbnailsQueueAll',
@@ -959,6 +962,7 @@ export enum JobName {
   LibraryScanQueueAll = 'LibraryScanQueueAll',
   LibraryBackfillChecksums = 'LibraryBackfillChecksums',
   LibraryBackfillPathChecksums = 'LibraryBackfillPathChecksums',
+  LibraryRepairDuplicatePaths = 'LibraryRepairDuplicatePaths',
 
   HlsSessionCleanup = 'HlsSessionCleanup',
 

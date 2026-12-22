@@ -22,6 +22,14 @@ import { ServiceMocks, newTestService } from 'test/utils.js';
 describe(ExternalLibraryChecksumService.name, () => {
   let sut: ExternalLibraryChecksumService;
   let mocks: ServiceMocks;
+  const repairComplete = {
+    complete: true,
+    checkedAt: '2026-01-01T00:00:00.000Z',
+    candidates: 0,
+    selected: 0,
+    refresh: 0,
+    remaining: 0,
+  };
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(ExternalLibraryChecksumService));
@@ -67,7 +75,9 @@ describe(ExternalLibraryChecksumService.name, () => {
     expect(reflector.get(MetadataKey.JobConfig, sut.handleBackfillChecksums).queue).toBe(QueueName.Library);
     expect(reflector.get(MetadataKey.JobConfig, sut.handleBackfillPathChecksums).queue).toBe(QueueName.Library);
 
-    mocks.systemMetadata.get.mockResolvedValue(null);
+    mocks.systemMetadata.get.mockImplementation((key) =>
+      Promise.resolve(key === SystemMetadataKey.ExternalLibraryDuplicateRepair ? repairComplete : null),
+    );
     mocks.asset.getExternalLibraryPathChecksumBackfillPage.mockResolvedValue([]);
     await expect(jobs.run({ name: JobName.LibraryBackfillChecksums })).resolves.toBe(JobStatus.Skipped);
     await expect(jobs.run({ name: JobName.LibraryBackfillPathChecksums })).resolves.toBe(JobStatus.Success);
@@ -275,7 +285,9 @@ describe(ExternalLibraryChecksumService.name, () => {
         libraryId: newUuid(),
       });
 
-      mocks.systemMetadata.get.mockResolvedValue(null);
+      mocks.systemMetadata.get.mockImplementation((key) =>
+        Promise.resolve(key === SystemMetadataKey.ExternalLibraryDuplicateRepair ? repairComplete : null),
+      );
       mocks.asset.getExternalLibraryPathChecksumBackfillPage.mockResolvedValueOnce([asset]);
       mocks.asset.updateAllExternalToPathHash.mockResolvedValueOnce(1);
 
@@ -291,7 +303,9 @@ describe(ExternalLibraryChecksumService.name, () => {
 
     it('should count assets left unchanged instead of reporting them as updated', async () => {
       const asset = AssetFactory.create({ originalPath: '/图库/重复.jpg' });
-      mocks.systemMetadata.get.mockResolvedValue(null);
+      mocks.systemMetadata.get.mockImplementation((key) =>
+        Promise.resolve(key === SystemMetadataKey.ExternalLibraryDuplicateRepair ? repairComplete : null),
+      );
       mocks.asset.getExternalLibraryPathChecksumBackfillPage.mockResolvedValueOnce([asset]);
       mocks.asset.updateAllExternalToPathHash.mockResolvedValueOnce(0);
 
@@ -310,7 +324,9 @@ describe(ExternalLibraryChecksumService.name, () => {
         libraryId: newUuid(),
       });
 
-      mocks.systemMetadata.get.mockResolvedValue(null);
+      mocks.systemMetadata.get.mockImplementation((key) =>
+        Promise.resolve(key === SystemMetadataKey.ExternalLibraryDuplicateRepair ? repairComplete : null),
+      );
       mocks.asset.getExternalLibraryPathChecksumBackfillPage.mockResolvedValueOnce([asset]);
       mocks.asset.updateAllExternalToPathHash.mockRejectedValue(new Error('Database is busy'));
 
@@ -337,15 +353,17 @@ describe(ExternalLibraryChecksumService.name, () => {
 
       mocks.systemMetadata.get.mockImplementation((key) =>
         Promise.resolve(
-          key === SystemMetadataKey.ExternalLibraryPathChecksumBackfill
-            ? {
-                startedAt: '2026-01-01T00:00:00.000Z',
-                scanned: 0,
-                updated: 0,
-                failed: 0,
-                retry: { id: asset.id, attempts: 2 },
-              }
-            : null,
+          key === SystemMetadataKey.ExternalLibraryDuplicateRepair
+            ? repairComplete
+            : key === SystemMetadataKey.ExternalLibraryPathChecksumBackfill
+              ? {
+                  startedAt: '2026-01-01T00:00:00.000Z',
+                  scanned: 0,
+                  updated: 0,
+                  failed: 0,
+                  retry: { id: asset.id, attempts: 2 },
+                }
+              : null,
         ),
       );
       mocks.asset.getExternalLibraryPathChecksumBackfillPage.mockResolvedValueOnce([asset]);
@@ -358,6 +376,48 @@ describe(ExternalLibraryChecksumService.name, () => {
         expect.objectContaining({ scanned: 1, updated: 0, failed: 1, afterId: asset.id }),
       );
       expect(mocks.systemMetadata.set.mock.lastCall?.[1]).not.toHaveProperty('retry');
+    });
+  });
+
+  describe('automatic duplicate repair', () => {
+    it('defers path conversion until duplicate repair is complete', async () => {
+      mocks.systemMetadata.get.mockResolvedValue(null);
+      await expect(sut.handleBackfillPathChecksums()).resolves.toBe(JobStatus.Skipped);
+      expect(mocks.asset.getExternalLibraryPathChecksumBackfillPage).not.toHaveBeenCalled();
+      expect(mocks.job.queue).toHaveBeenCalledWith({
+        name: JobName.LibraryRepairDuplicatePaths,
+        data: { delay: 300_000 },
+      });
+      expect(mocks.job.queue).toHaveBeenCalledWith({
+        name: JobName.LibraryBackfillPathChecksums,
+        data: { delay: 300_000 },
+      });
+    });
+
+    it('records completed repair and durable date-refresh count', async () => {
+      mocks.systemMetadata.get.mockResolvedValue(null);
+      mocks.asset.repairExternalDuplicatePaths.mockResolvedValue({
+        candidates: 102,
+        selected: 102,
+        refresh: 7,
+        remaining: 0,
+      });
+      await expect(sut.handleRepairDuplicatePaths()).resolves.toBe(JobStatus.Success);
+      expect(mocks.systemMetadata.set).toHaveBeenCalledWith(
+        SystemMetadataKey.ExternalLibraryDuplicateRepair,
+        expect.objectContaining({ complete: true, candidates: 102, selected: 102, refresh: 7 }),
+      );
+    });
+
+    it('retries a transient database failure without marking the repair complete', async () => {
+      mocks.systemMetadata.get.mockResolvedValue(null);
+      mocks.asset.repairExternalDuplicatePaths.mockRejectedValue(new Error('database busy'));
+      await expect(sut.handleRepairDuplicatePaths()).resolves.toBe(JobStatus.Failed);
+      expect(mocks.systemMetadata.set).not.toHaveBeenCalled();
+      expect(mocks.job.queue).toHaveBeenCalledWith({
+        name: JobName.LibraryRepairDuplicatePaths,
+        data: { delay: 300_000 },
+      });
     });
   });
 });

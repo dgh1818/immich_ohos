@@ -17,6 +17,7 @@ import {
   ImageFormat,
   JobName,
   JobStatus,
+  ToneMapping,
   TranscodeHardwareAcceleration,
   TranscodePolicy,
   VideoCodec,
@@ -632,6 +633,31 @@ describe(MediaService.name, () => {
           isTransparent: false,
         },
       ]);
+    });
+
+    it.each([
+      ['DJI_001.MP4', ToneMapping.Hable],
+      ['VID_001.mp4', ToneMapping.Hable],
+      ['DJI_001.MP4', ToneMapping.Mobius],
+      ['VID_001.mp4', ToneMapping.Mobius],
+    ])('preserves the HLG frame for %s with %s tone mapping configured', async (originalFileName, configured) => {
+      const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext', originalFileName })
+        .exif()
+        .build();
+      mocks.systemMetadata.get.mockResolvedValue({ ffmpeg: { tonemap: configured } });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+        ...getForGenerateThumbnail(asset),
+        ...probeStub.videoStreamHDR,
+        videoStream: { ...probeStub.videoStreamHDR.videoStream!, colorTransfer: ColorTransfer.AribStdB67 },
+      });
+
+      await sut.handleGenerateThumbnails({ id: asset.id });
+
+      expect(mocks.media.getVideoFrame).toHaveBeenCalledOnce();
+      const options = mocks.media.getVideoFrame.mock.calls[0][1];
+      const filters = options.outputOptions[options.outputOptions.indexOf('-vf') + 1];
+      expect(filters).toContain('format=rgb48be');
+      expect(filters).not.toContain('tonemap');
     });
 
     it('should apply dolby vision reshaping when the base layer does not stand alone', async () => {

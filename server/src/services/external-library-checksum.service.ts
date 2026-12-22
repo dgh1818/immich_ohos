@@ -19,6 +19,40 @@ const EXTERNAL_LIBRARY_HASH_RETRY_ATTEMPTS = 3;
 
 @Injectable()
 export class ExternalLibraryChecksumService extends BaseService {
+  @OnJob({ name: JobName.LibraryRepairDuplicatePaths, queue: QueueName.Library })
+  async handleRepairDuplicatePaths(): Promise<JobStatus> {
+    const current = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateRepair);
+    if (current?.complete) {
+      return JobStatus.Skipped;
+    }
+    try {
+      const result = await this.assetRepository.repairExternalDuplicatePaths();
+      const complete = result.remaining === 0;
+      await this.systemMetadataRepository.set(SystemMetadataKey.ExternalLibraryDuplicateRepair, {
+        ...result,
+        complete,
+        checkedAt: new Date().toISOString(),
+      });
+      if (result.selected > 0 && !complete) {
+        await this.jobRepository.queue({ name: JobName.LibraryRepairDuplicatePaths, data: { delay: 30_000 } });
+      } else if (!complete) {
+        this.logger.warn(`External duplicate repair left ${result.remaining} conflicting paths unchanged`);
+      }
+      const pending = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateReparse);
+      if (pending?.pending?.[0]?.id) {
+        await this.jobRepository.queue({
+          name: JobName.AssetRepairExternalDuplicateDates,
+          data: { id: pending.pending[0].id },
+        });
+      }
+      return JobStatus.Success;
+    } catch (error: Error | any) {
+      this.logger.warn(`External duplicate repair will retry: ${error}`);
+      await this.jobRepository.queue({ name: JobName.LibraryRepairDuplicatePaths, data: { delay: 5 * 60_000 } });
+      return JobStatus.Failed;
+    }
+  }
+
   @OnJob({ name: JobName.LibraryBackfillChecksums, queue: QueueName.Library })
   async handleBackfillChecksums(job: JobOf<JobName.LibraryBackfillChecksums> = {}): Promise<JobStatus> {
     const config = await this.getConfig({ withCache: true });
@@ -179,6 +213,15 @@ export class ExternalLibraryChecksumService extends BaseService {
   async handleBackfillPathChecksums(): Promise<JobStatus> {
     const config = await this.getConfig({ withCache: true });
     if (config.library.useContentHash) {
+      return JobStatus.Skipped;
+    }
+
+    const repair = await this.systemMetadataRepository.get(SystemMetadataKey.ExternalLibraryDuplicateRepair);
+    if (!repair?.complete) {
+      // Do not mark path-hash collisions as permanently failed before the
+      // automatic duplicate repair has run.
+      await this.jobRepository.queue({ name: JobName.LibraryRepairDuplicatePaths, data: { delay: 5 * 60_000 } });
+      await this.jobRepository.queue({ name: JobName.LibraryBackfillPathChecksums, data: { delay: 5 * 60_000 } });
       return JobStatus.Skipped;
     }
 

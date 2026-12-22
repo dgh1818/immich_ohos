@@ -28,6 +28,7 @@ import 'src/schema/index.js'; // make sure all schema definitions are imported f
 
 // eslint-disable-next-line import-x/no-duplicates
 import { DB } from 'src/schema/index.js';
+import { up as repairExternalLibraryPathsV2 } from 'src/schema/ohos-migrations/1796600000001-RepairExternalLibraryPaths.js';
 import type { ExtensionVersion, VectorExtension } from 'src/types.js';
 import { hashAssetPath } from 'src/utils/checksum.js';
 import { vectorIndexQuery } from 'src/utils/database.js';
@@ -410,6 +411,7 @@ export class DatabaseRepository {
             throw error;
           }
 
+          await repairExternalLibraryPathsV2(tx);
           await this.restoreExternalLibraryChecksumIndex(tx);
           return results;
         });
