@@ -6,12 +6,24 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/models/user.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/user.repository.dart';
+import 'package:uuid/uuid.dart';
 
 @DriftAccessor()
 class StoreRepository extends DatabaseAccessor<Drift> with $StoreRepositoryMixin {
   final validStoreKeys = StoreKey.values.map((e) => e.id).toSet();
 
   StoreRepository(super.attachedDatabase);
+
+  // Both engines can start before login. Keep the first persisted live-photo pairing seed.
+  Future<String> ensureOhosDeviceId() async {
+    final key = StoreKey.deviceId;
+    final row = await _fromValue(key, const Uuid().v4());
+    await _db.storeEntity.insertOne(
+      row,
+      onConflict: DoUpdate((_) => row, where: (old) => old.stringValue.isNull() | old.stringValue.equals('')),
+    );
+    return (await tryGet(key))!;
+  }
 
   Drift get _db => attachedDatabase;
 

@@ -46,6 +46,7 @@ void main() {
     await SettingsRepository.ensureInitialized(db);
 
     await Store.put(StoreKey.serverEndpoint, 'http://test-server.com');
+    await Store.put(StoreKey.deviceId, 'test-ohos-device');
   });
 
   setUp(() {

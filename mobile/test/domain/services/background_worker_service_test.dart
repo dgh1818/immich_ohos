@@ -124,6 +124,7 @@ void main() {
           any(),
           callbacks: any(named: 'callbacks'),
           useSequentialUpload: true,
+          remoteSyncComplete: true,
         ),
       ).thenAnswer((invocation) => uploads(invocation.namedArguments[#callbacks] as UploadCallbacks));
     }

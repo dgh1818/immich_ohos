@@ -19,7 +19,6 @@
     "package_info_plus": "file:../har/package_info_plus.har",
     "flutter_local_notifications": "file:../har/flutter_local_notifications.har",
     "flutter_secure_storage_ohos": "file:../har/flutter_secure_storage_ohos.har",
-    "flutter_udid": "file:../har/flutter_udid.har",
     "flutter_geolocator_ohos": "file:../har/flutter_geolocator_ohos.har",
     "image_picker_ohos": "file:../har/image_picker_ohos.har",
     "shared_preferences_ohos": "file:../har/shared_preferences_ohos.har",

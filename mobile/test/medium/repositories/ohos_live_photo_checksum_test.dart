@@ -1,15 +1,42 @@
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/data/db/main/table/local/asset.drift.dart';
 import 'package:immich_mobile/data/db/main/table/remote/asset.drift.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
+import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/backup.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/ohos_live_photo_checksum.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 
 import '../repository_context.dart';
 
 void main() {
+  test('OHOS engines share one pairing seed before login and preserve existing IDs', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final ctx = MediumRepositoryContext();
+    addTearDown(ctx.dispose);
+    final repo = StoreRepository(ctx.db);
+    Future<String> readSeed() async {
+      final store = await StoreService.create(storeRepository: repo, listenUpdates: false);
+      addTearDown(store.dispose);
+      return store.get(StoreKey.deviceId);
+    }
+
+    final ids = await Future.wait([readSeed(), readSeed()]);
+    expect(ids.first, isNotEmpty);
+    expect(ids.last, ids.first);
+    expect(await readSeed(), ids.first);
+    await repo.upsert(StoreKey.deviceId, 'legacy');
+    expect(await repo.ensureOhosDeviceId(), 'legacy');
+    expect(await readSeed(), 'legacy');
+    await repo.upsert(StoreKey.deviceId, '');
+    expect(await readSeed(), isNotEmpty);
+  });
+
   test('legacy matches use the current original, owner and video before and after ANALYZE', () async {
     final ctx = MediumRepositoryContext();
     addTearDown(ctx.dispose);

@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:immich_mobile/domain/models/store.model.dart';
-import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/models/upload/share_intent_attachment.model.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -163,13 +161,10 @@ class ShareIntentUploadStateNotifier extends StateNotifier<List<ShareIntentAttac
     }
 
     final fileId = _attachmentFileId(attachment);
-    final deviceId = Store.get(StoreKey.deviceId);
     final createdAt = entity.createDateTime;
     final modifiedAt = entity.modifiedDateTime;
     final duration = entity.duration;
     final baseFields = <String, String>{
-      'deviceAssetId': fileId,
-      'deviceId': deviceId,
       'fileCreatedAt': createdAt.toUtc().toIso8601String(),
       'fileModifiedAt': modifiedAt.toUtc().toIso8601String(),
       'isFavorite': entity.isFavorite.toString(),

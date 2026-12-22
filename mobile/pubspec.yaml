@@ -33,7 +33,6 @@ dependencies:
   flutter_local_notifications: ^17.2.4
   flutter_secure_storage: ^9.2.4
   flutter_svg: ^2.2.4
-  flutter_udid: ^4.1.6
   flutter_web_auth_2:
     git:
       url: https://gitcode.com/dgh18/flutter_web_auth_2.git
@@ -198,11 +197,6 @@ dependency_overrides:
     git:
       url: https://gitcode.com/openharmony-sig/fluttertpc_geolocator.git
       path: geolocator_platform_interface
-  flutter_udid:
-    git:
-      url: https://gitcode.com/dgh18/fluttertpc_flutter_udid.git
-      path: ./
-      ref: master
   url_launcher:
     git:
       url: https://gitcode.com/openharmony-sig/flutter_packages.git

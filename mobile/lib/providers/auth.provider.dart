@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter_udid/flutter_udid.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/data/store/passkey.dart';
@@ -8,7 +7,6 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/models/user.model.dart';
 import 'package:immich_mobile/domain/services/user.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
-import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/models/auth/auth_state.model.dart';
 import 'package:immich_mobile/models/auth/login_response.model.dart';
 import 'package:immich_mobile/providers/api.provider.dart';
@@ -141,10 +139,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     final headerMap = _ref.read(appConfigProvider).network.customHeaders;
     final customHeaders = headerMap.isEmpty ? null : jsonEncode(headerMap);
     await _widgetService.writeCredentials(serverEndpoint, accessToken, customHeaders);
-    // OHOS live photo sidecars need a stable pairing ID across retries.
-    if (CurrentPlatform.isOhos && Store.tryGet(StoreKey.deviceId) == null) {
-      await Store.put(StoreKey.deviceId, await FlutterUdid.consistentUdid);
-    }
 
     UserDto? user = _userService.tryGetMyUser();
 

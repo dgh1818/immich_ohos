@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:immich_mobile/domain/models/store.model.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 
 /// Provides access to a persistent key-value store with an in-memory cache.
@@ -32,6 +33,9 @@ class StoreService {
   static Future<StoreService> create({required StoreRepository storeRepository, bool listenUpdates = true}) async {
     final instance = StoreService._(isarStoreRepository: storeRepository);
     await instance.populateCache();
+    if (CurrentPlatform.isOhos && (instance.tryGet(StoreKey.deviceId) ?? '').isEmpty) {
+      instance._cache[StoreKey.deviceId.id] = await storeRepository.ensureOhosDeviceId();
+    }
     if (listenUpdates) {
       instance._storeUpdateSubscription = instance._listenForChange();
     }

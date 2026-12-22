@@ -661,15 +661,6 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
-  flutter_udid:
-    dependency: "direct main"
-    description:
-      path: "."
-      ref: master
-      resolved-ref: f395a72debb44adbfca29493fc9e07e56d0a40d5
-      url: "https://gitcode.com/dgh18/fluttertpc_flutter_udid.git"
-    source: git
-    version: "4.0.0"
   flutter_web_auth_2:
     dependency: "direct main"
     description:
