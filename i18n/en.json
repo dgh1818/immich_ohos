@@ -1705,7 +1705,7 @@
   "ohos_pair_syncing": "Syncing server assets…",
   "ohos_pair_title": "Pair moving photos",
   "ohos_pair_unknown_duration": "Videos skipped because their duration is unavailable",
-  "ohos_updates_fork_body": "Fixed an issue that showed zero for all backup counts and could prevent automatic backup from starting while the app was open. Rescanning now rechecks files that changed to a supported format.",
+  "ohos_updates_fork_body": "Live photo backups and retries use the same pairing ID. Updates keep your existing ID. New installs generate one locally without reading the advertising ID. Fixed an issue that showed zero for all backup counts and could prevent automatic backup from starting while the app was open. Rescanning now rechecks files that changed to a supported format.",
   "ohos_updates_fork_title": "What's new in this OHOS build",
   "ohos_updates_upstream_body": "Pin your favorite albums for quick access. The app also handles sync reset requests from the server.",
   "ohos_updates_upstream_title": "Upstream v4.0.0",

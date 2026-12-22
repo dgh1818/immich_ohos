@@ -1674,7 +1674,7 @@
   "ohos_pair_syncing": "正在同步服务器资产…",
   "ohos_pair_title": "动态照片配对",
   "ohos_pair_unknown_duration": "因无法获取时长而跳过的视频",
-  "ohos_updates_fork_body": "修复了已选择备份相册后，统计数量全部显示为 0、前台自动备份无法启动的问题。重新扫描时会再次检查已改为支持格式的文件。",
+  "ohos_updates_fork_body": "动态照片备份和重试时使用同一配对标识。升级会保留已有标识，新安装时在本地生成，不再读取广告标识符。修复了已选择备份相册后，统计数量全部显示为 0、前台自动备份无法启动的问题。重新扫描时会再次检查已改为支持格式的文件。",
   "ohos_updates_fork_title": "本次 OHOS 更新",
   "ohos_updates_upstream_body": "可以将常用相册置顶。客户端也已适配新版同步协议，支持处理服务器发出的同步重置请求。",
   "ohos_updates_upstream_title": "上游 v4.0.0 更新",
