@@ -4,6 +4,7 @@ import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
+import 'package:immich_mobile/utils/datetime_helpers.dart';
 
 import '../repository_context.dart';
 
@@ -23,6 +24,42 @@ void main() {
 
   group('upsert', () {
     final album = LocalAlbum(id: 'album', name: 'Camera', updatedAt: DateTime(2024));
+
+    test('OHOS full sync rechecks unsupported files after a rename without a timestamp change', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      await ctx.newLocalAsset(id: 'renamed', updatedAt: DateTime(2024), unsupported: true, checksum: 'same');
+      await ctx.newLocalAsset(id: 'untouched', unsupported: true);
+      await sut.upsert(album, toUpsert: [_localAsset('renamed')]);
+      final rows = await ctx.db.select(ctx.db.localAssetEntity).get();
+      expect({for (final row in rows) row.id: row.unsupported}, {'renamed': false, 'untouched': true});
+      expect(rows.singleWhere((row) => row.id == 'renamed').checksum, 'same');
+    });
+
+    test('OHOS stores timeline dates for new and updated photos and videos', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      final createdAt = DateTime.utc(2026, 12, 4, 12);
+      final photo = _localAsset('photo').copyWith(createdAt: createdAt);
+      final video = LocalAsset(
+        id: 'video',
+        name: 'video.mp4',
+        type: AssetType.video,
+        createdAt: createdAt,
+        updatedAt: DateTime(2024),
+        playbackStyle: AssetPlaybackStyle.video,
+        isEdited: false,
+      );
+
+      await sut.upsert(album, toUpsert: [photo, video]);
+      final inserted = await ctx.db.select(ctx.db.localAssetEntity).get();
+      expect(inserted.map((asset) => asset.groupDate), everyElement(timelineGroupDate(createdAt.toLocal())));
+
+      await ctx.db.customStatement("UPDATE local_asset_entity SET checksum = 'existing' WHERE id = 'photo'");
+      final correctedDate = createdAt.add(const Duration(days: 1));
+      await sut.upsert(album, toUpsert: [photo.copyWith(createdAt: correctedDate)]);
+      final updated = await ctx.db.managers.localAssetEntity.filter((asset) => asset.id.equals('photo')).getSingle();
+      expect(updated.groupDate, timelineGroupDate(correctedDate.toLocal()));
+      expect(updated.checksum, 'existing');
+    });
 
     Future<({String? checksum, String? previousChecksum})> row(String id) async {
       final data = await ctx.db.managers.localAssetEntity.filter((row) => row.id.equals(id)).getSingle();

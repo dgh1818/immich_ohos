@@ -24,15 +24,41 @@ final permissionApiProvider = Provider<PermissionApi>((_) => PermissionApi());
 
 final connectivityApiProvider = Provider<ConnectivityApi>((_) => ConnectivityApi());
 
-// Both clients use the same arguments. Widen the standard client's integer
-// maps so callers can also read OHOS metadata such as the boolean isHdr.
+// OHOS receives the viewer's HDR intent when decoding a local PixelMap.
 final localImageApi = (() {
-  if (CurrentPlatform.isOhos) {
-    final api = LocalImageApiOhos();
-    return (requestImage: api.requestImage, cancelRequest: api.cancelRequest, getThumbhash: api.getThumbhash);
-  }
   final api = LocalImageApi();
-  return (requestImage: api.requestImage, cancelRequest: api.cancelRequest, getThumbhash: api.getThumbhash);
+  final ohosApi = LocalImageApiOhos();
+  return (
+    requestImage:
+        (
+          String assetId, {
+          required int requestId,
+          required int width,
+          required int height,
+          required bool isVideo,
+          required bool preferEncoded,
+          required bool allowHdr,
+        }) => CurrentPlatform.isOhos
+        ? ohosApi.requestImage(
+            assetId,
+            requestId: requestId,
+            width: width,
+            height: height,
+            isVideo: isVideo,
+            preferEncoded: preferEncoded,
+            allowHdr: allowHdr,
+          )
+        : api.requestImage(
+            assetId,
+            requestId: requestId,
+            width: width,
+            height: height,
+            isVideo: isVideo,
+            preferEncoded: preferEncoded,
+          ),
+    cancelRequest: CurrentPlatform.isOhos ? ohosApi.cancelRequest : api.cancelRequest,
+    getThumbhash: CurrentPlatform.isOhos ? ohosApi.getThumbhash : api.getThumbhash,
+  );
 })();
 
 final remoteImageApi = (() {

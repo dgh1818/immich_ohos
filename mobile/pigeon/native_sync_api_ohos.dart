@@ -127,6 +127,10 @@ abstract class NativeSyncApiOhos {
 
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
   @async
+  Map<String, List<int>> getPhotoSizes(List<String> assetIds, List<String> stillAssetIds);
+
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  @async
   List<HashResult> hashAssets(List<String> assetIds, {bool allowNetworkAccess = false});
 
   void cancelHashing();

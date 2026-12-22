@@ -132,7 +132,7 @@ class _BackupAlbumSelectionPageState extends ConsumerState<BackupAlbumSelectionP
                   if (isBackupEnabled) {
                     return backgroundSync.syncRemote().then((success) {
                       if (success) {
-                        return backupNotifier.startForegroundBackup(user.id);
+                        return backupNotifier.startForegroundBackup(user.id, remoteSyncComplete: true);
                       } else {
                         Logger('BackupAlbumSelectionPage').warning('Background sync failed, not starting backup');
                       }

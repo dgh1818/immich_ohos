@@ -76,7 +76,10 @@ class CastDialog extends ConsumerWidget {
                       deviceName,
                       style: TextStyle(color: isCurrentDevice(deviceName) ? context.colorScheme.primary : null),
                     ),
-                    leading: Icon(Icons.cast, color: isCurrentDevice(deviceName) ? context.colorScheme.primary : null),
+                    leading: Icon(
+                      type == CastDestinationType.googleCast ? Icons.cast : Icons.cast_connected,
+                      color: isCurrentDevice(deviceName) ? context.colorScheme.primary : null,
+                    ),
                     trailing: isCurrentDevice(deviceName)
                         ? Icon(Icons.check, color: context.colorScheme.primary)
                         : isDeviceConnecting(deviceName)

@@ -42,9 +42,6 @@ class ExternalNetworkPreference extends HookConsumerWidget {
     }
 
     void handleReorder(int oldIndex, int newIndex) {
-      if (newIndex > oldIndex) {
-        newIndex--;
-      }
       final entry = entries.value.removeAt(oldIndex);
       entries.value.insert(newIndex, entry);
       entries.value = [...entries.value];
@@ -118,7 +115,7 @@ class ExternalNetworkPreference extends HookConsumerWidget {
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
                     itemCount: entries.value.length,
-                    onReorder: handleReorder,
+                    onReorderItem: handleReorder,
                     itemBuilder: (context, index) {
                       return EndpointInput(
                         key: Key(index.toString()),

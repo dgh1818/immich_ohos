@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/backup/backup.provider.dart';
@@ -102,7 +103,7 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
           SliverToBoxAdapter(
             child: _buildSectionHeader(
               context,
-              title: "Downloading from iCloud",
+              title: CurrentPlatform.isOhos ? context.t.downloading_media : "Downloading from iCloud",
               count: iCloudProgress.length,
               color: context.colorScheme.tertiary,
             ),
@@ -231,7 +232,7 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    context.t.downloading_from_icloud,
+                    CurrentPlatform.isOhos ? context.t.downloading_media : context.t.downloading_from_icloud,
                     style: context.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -593,11 +594,24 @@ class FileDetailDialog extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(height: 24),
+                  if (uploadStatus.isFailed == true) ...[
+                    Text(
+                      uploadStatus.error ?? context.t.errors.unable_to_upload_file,
+                      style: context.textTheme.bodyMedium?.copyWith(color: context.colorScheme.error),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   if (asset != null)
                     _buildInfoSection(context, [
                       _buildInfoRow(context, context.t.filename, path.basename(uploadStatus.filename)),
                       _buildInfoRow(context, context.t.local_id, asset.id),
-                      _buildInfoRow(context, context.t.file_size, formatHumanReadableBytes(uploadStatus.fileSize, 2)),
+                      _buildInfoRow(
+                        context,
+                        context.t.file_size,
+                        CurrentPlatform.isOhos && uploadStatus.fileSize == 0
+                            ? context.t.unknown
+                            : formatHumanReadableBytes(uploadStatus.fileSize, 2),
+                      ),
                       if (asset.width != null) _buildInfoRow(context, context.t.width, "${asset.width}px"),
                       if (asset.height != null) _buildInfoRow(context, context.t.height, "${asset.height}px"),
                       _buildInfoRow(context, context.t.created_at, asset.createdAt.toString()),

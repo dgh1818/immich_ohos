@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
@@ -43,7 +42,7 @@ Future<void> migrateDatabaseIfNeeded(Drift drift, NativeSyncApi nativeSyncApi, P
     await _migrateTo26(drift);
   }
 
-  if (Platform.isOhos && !Store.get(StoreKey.ohosLocalAssetOrientationBackfill, false)) {
+  if (CurrentPlatform.isOhos && !Store.get(StoreKey.ohosLocalAssetOrientationBackfill, false)) {
     await _applyLocalAssetOrientation(drift);
     await Store.put(StoreKey.ohosLocalAssetOrientationBackfill, true);
   }
@@ -54,6 +53,11 @@ Future<void> migrateDatabaseIfNeeded(Drift drift, NativeSyncApi nativeSyncApi, P
 
   if (version < 28) {
     await _migrateTo28(drift);
+  } else if (CurrentPlatform.isOhos) {
+    // Version 28 may have run before OHOS indexed assets without a group date.
+    await drift.customStatement(
+      "UPDATE local_asset_entity SET group_date = STRFTIME('%Y-%m-%d', created_at, 'localtime') WHERE group_date IS NULL",
+    );
   }
 
   if (storedVersion == null) {

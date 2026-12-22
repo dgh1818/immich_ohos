@@ -42,11 +42,7 @@ class TimelineFactory {
   final TimelineRepository _timelineRepository;
   final SettingsRepository _settingsRepository;
 
-  const TimelineFactory({
-    required TimelineRepository timelineRepository,
-    required SettingsRepository settingsRepository,
-  }) : _timelineRepository = timelineRepository,
-       _settingsRepository = settingsRepository;
+  const TimelineFactory({required this._timelineRepository, required this._settingsRepository});
 
   GroupAssetsBy get groupBy {
     final group = _settingsRepository.appConfig.timeline.groupAssetsBy;
@@ -54,7 +50,20 @@ class TimelineFactory {
     return group == GroupAssetsBy.auto ? GroupAssetsBy.day : group;
   }
 
-  TimelineService main(List<String> timelineUsers) => TimelineService(_timelineRepository.main(timelineUsers, groupBy));
+  TimelineService main(
+    List<String> timelineUsers, {
+    String? weakPairOwnerId,
+    bool matchVideos = true,
+    bool matchPhotos = false,
+  }) => TimelineService(
+    _timelineRepository.main(
+      timelineUsers,
+      groupBy,
+      weakPairOwnerId: weakPairOwnerId,
+      matchVideos: matchVideos,
+      matchPhotos: matchPhotos,
+    ),
+  );
 
   TimelineService localAlbum({required String albumId}) =>
       TimelineService(_timelineRepository.localAlbum(albumId, groupBy));
@@ -113,12 +122,7 @@ class TimelineService {
   TimelineService(TimelineQuery query)
     : this._(assetSource: query.assetSource, bucketSource: query.bucketSource, origin: query.origin);
 
-  TimelineService._({
-    required TimelineAssetSource assetSource,
-    required TimelineBucketSource bucketSource,
-    required this.origin,
-  }) : _assetSource = assetSource,
-       _bucketSource = bucketSource {
+  TimelineService._({required this._assetSource, required this._bucketSource, required this.origin}) {
     _bucketSubscription = _bucketSource().listen((buckets) {
       unawaited(
         _mutex.run(() async {
@@ -180,7 +184,8 @@ class TimelineService {
     _buffer = await _assetSource(start, len);
     _bufferOffset = start;
 
-    return getAssets(index, count);
+    // Bucket counts can briefly lag behind the asset query while syncing.
+    return _buffer.skip(index - _bufferOffset).take(count).toList(growable: false);
   }
 
   bool hasRange(int index, int count) =>
@@ -199,7 +204,12 @@ class TimelineService {
   }
 
   // Preload assets around the given index for asset viewer
-  Future<void> preloadAssets(int index) => _mutex.run(() => _loadAssets(index, math.min(5, _totalAssets - index)));
+  Future<void> preloadAssets(int index) => _mutex.run(() async {
+    if (index < 0 || index >= _totalAssets) {
+      return;
+    }
+    await _loadAssets(index, math.min(5, _totalAssets - index));
+  });
 
   BaseAsset getRandomAsset() => _buffer.elementAt(math.Random().nextInt(_buffer.length));
 

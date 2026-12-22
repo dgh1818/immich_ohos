@@ -20,7 +20,7 @@ class LocalAlbumService {
   }
 
   Future<void> update(LocalAlbum album) {
-    return _repository.upsert(album);
+    return _repository.upsert(album, selectionOnly: true);
   }
 
   Future<int> getCount() {

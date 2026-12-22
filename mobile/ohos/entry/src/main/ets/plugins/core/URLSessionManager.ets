@@ -66,10 +66,6 @@ export class URLSessionManager {
 
   private static cached: StoredClientCert | null = null;
   private static loaded = false;
-  private static cachedRequestState: StoredRequestState = { headers: {}, serverUrls: [] };
-  private static requestStateLoaded = false;
-  private static cachedCookies: StoredCookie[] = [];
-  private static cookiesLoaded = false;
 
   static applyToOptions(
     context: common.Context | undefined,
@@ -80,7 +76,9 @@ export class URLSessionManager {
       return;
     }
 
-    const requestState = URLSessionManager.loadRequestState(context);
+    // Another engine may have signed out or changed accounts since the previous request.
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), { name: URLSessionManager.PREF_NAME });
+    const requestState = URLSessionManager.readRequestState(pref);
     const mergedHeaders = URLSessionManager.toHeaderRecord(options.header);
     Object.keys(requestState.headers).forEach((key) => {
       if (mergedHeaders[key] === undefined) {
@@ -94,7 +92,7 @@ export class URLSessionManager {
     const effectiveHeaders = requestUrl
       ? URLSessionManager.applyCookieHeaders(
           mergedHeaders,
-          URLSessionManager.loadCookies(context),
+          URLSessionManager.readSharedCookies(pref, requestState.serverUrls),
           requestUrl
         )
       : mergedHeaders;
@@ -188,6 +186,13 @@ export class URLSessionManager {
     return headerRecord;
   }
 
+  static clearCookies(context: common.Context): void {
+    const pref = preferences.getPreferencesSync(context.getApplicationContext(), { name: URLSessionManager.PREF_NAME });
+    pref.deleteSync(URLSessionManager.KEY_HEADERS);
+    pref.deleteSync(URLSessionManager.KEY_SERVER_URLS);
+    URLSessionManager.persistCookies(context, []);
+  }
+
   static setRequestHeaders(
     context: common.Context,
     headers: Map<string, string>,
@@ -199,17 +204,7 @@ export class URLSessionManager {
     const headerRecord = URLSessionManager.toHeaderRecord(headers);
     pref.putSync(URLSessionManager.KEY_HEADERS, JSON.stringify(headerRecord));
     pref.putSync(URLSessionManager.KEY_SERVER_URLS, JSON.stringify(serverUrls));
-    pref.deleteSync(URLSessionManager.LEGACY_KEY_TOKEN);
-    pref.deleteSync(URLSessionManager.LEGACY_KEY_AUTH_COOKIE);
-    pref.flushSync();
-
-    URLSessionManager.cachedRequestState = {
-      headers: headerRecord,
-      serverUrls: Array.from(serverUrls),
-    };
-    URLSessionManager.requestStateLoaded = true;
-
-    let cookies = URLSessionManager.removeExpiredCookies(URLSessionManager.loadCookies(context));
+    let cookies = URLSessionManager.readSharedCookies(pref, serverUrls);
     if (token !== undefined && token !== null && token.length > 0) {
       // The Flutter token is authoritative. Do not let an arbitrary cookie from
       // another configured host replace it while preparing the native cookie jar.
@@ -393,18 +388,6 @@ export class URLSessionManager {
     return `${context.getApplicationContext().filesDir}/ssl_client_cert/${URLSessionManager.CA_BUNDLE_FILE_NAME}`;
   }
 
-  private static loadRequestState(context: common.Context): StoredRequestState {
-    if (URLSessionManager.requestStateLoaded) {
-      return URLSessionManager.cachedRequestState;
-    }
-
-    const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
-    URLSessionManager.cachedRequestState = URLSessionManager.readRequestState(pref);
-    URLSessionManager.requestStateLoaded = true;
-    return URLSessionManager.cachedRequestState;
-  }
-
   private static readRequestState(pref: preferences.Preferences): StoredRequestState {
     const headersJson = pref.getSync(URLSessionManager.KEY_HEADERS, '') as string;
     const serverUrlsJson = pref.getSync(URLSessionManager.KEY_SERVER_URLS, '') as string;
@@ -431,23 +414,6 @@ export class URLSessionManager {
     return { headers, serverUrls };
   }
 
-  private static loadCookies(context: common.Context): StoredCookie[] {
-    if (URLSessionManager.cookiesLoaded) {
-      return URLSessionManager.cachedCookies;
-    }
-
-    const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
-    const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
-    const cookiesJson = pref.getSync(URLSessionManager.KEY_COOKIES, '') as string;
-    const cookies = cookiesJson
-      ? URLSessionManager.parseStoredCookies(cookiesJson)
-      : URLSessionManager.migrateLegacyCookies(context, pref);
-
-    URLSessionManager.cachedCookies = cookies;
-    URLSessionManager.cookiesLoaded = true;
-    return URLSessionManager.cachedCookies;
-  }
-
   private static parseStoredCookies(cookiesJson: string): StoredCookie[] {
     try {
       const cookies = JSON.parse(cookiesJson) as StoredCookie[];
@@ -470,29 +436,6 @@ export class URLSessionManager {
     return token ? URLSessionManager.createAuthCookies(serverUrls, token) : [];
   }
 
-  private static migrateLegacyCookies(
-    context: common.Context,
-    pref: preferences.Preferences
-  ): StoredCookie[] {
-    const requestState = URLSessionManager.loadRequestState(context);
-    const legacyToken = pref.getSync(URLSessionManager.LEGACY_KEY_TOKEN, '') as string;
-    if (legacyToken.length > 0) {
-      const cookies = URLSessionManager.createAuthCookies(requestState.serverUrls, legacyToken);
-      URLSessionManager.persistCookies(context, cookies);
-      return cookies;
-    }
-
-    const legacyAuthCookie = pref.getSync(URLSessionManager.LEGACY_KEY_AUTH_COOKIE, '') as string;
-    if (legacyAuthCookie.length > 0) {
-      const token = URLSessionManager.extractLegacyToken(legacyAuthCookie);
-      const cookies = token ? URLSessionManager.createAuthCookies(requestState.serverUrls, token) : [];
-      URLSessionManager.persistCookies(context, cookies);
-      return cookies;
-    }
-
-    return [];
-  }
-
   private static persistCookies(context: common.Context, cookies: StoredCookie[]): void {
     const prefOptions: preferences.Options = { name: URLSessionManager.PREF_NAME };
     const pref = preferences.getPreferencesSync(context.getApplicationContext(), prefOptions);
@@ -500,8 +443,6 @@ export class URLSessionManager {
     pref.deleteSync(URLSessionManager.LEGACY_KEY_TOKEN);
     pref.deleteSync(URLSessionManager.LEGACY_KEY_AUTH_COOKIE);
     pref.flushSync();
-    URLSessionManager.cachedCookies = cookies;
-    URLSessionManager.cookiesLoaded = true;
   }
 
   private static applyCookieHeaders(
@@ -697,7 +638,7 @@ export class URLSessionManager {
     return authCookies;
   }
 
-  private static extractHeaderValues(headers: Object, targetHeader: string): string[] {
+  static extractHeaderValues(headers: Object, targetHeader: string): string[] {
     const values: string[] = [];
     const target = targetHeader.toLowerCase();
 

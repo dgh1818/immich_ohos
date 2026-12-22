@@ -14,6 +14,8 @@
 */
 
 import { FlutterAbility, FlutterEngine, FlutterShellArgs, MethodChannel } from '@ohos/flutter_ohos';
+import BasicMessageChannel, { Reply } from '@ohos/flutter_ohos/src/main/ets/plugin/common/BasicMessageChannel';
+import StandardMessageCodec from '@ohos/flutter_ohos/src/main/ets/plugin/common/StandardMessageCodec';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { BackgroundServicePlugin } from '../../../main/ets/plugins/BackgroundServicePlugin';
 import { NativeSyncApiOhos } from '../../../main/ets/plugins/sync/Messages_ohos.g';
@@ -38,7 +40,8 @@ import { PermissionApi } from '../plugins/permission/PermissionApi.g';
 import { PermissionApiImpl } from '../plugins/permission/PermissionApiImpl';
 import { ViewIntentHostApi } from '../plugins/viewintent/ViewIntent.g';
 import { ViewIntentApiImpl } from '../plugins/viewintent/ViewIntentApiImpl';
-import OhosVideoTranscoderPlugin from '../plugins/VideoTranscoder/OhosVideoTranscoderPlugin';
+// Not registered: live photo videos are saved as downloaded until the remux has been verified on a device.
+// import OhosVideoTranscoderPlugin from '../plugins/VideoTranscoder/OhosVideoTranscoderPlugin';
 
 export default class EntryAbility extends FlutterAbility {
   private pendingDeepLink: string | null = null;
@@ -70,7 +73,7 @@ export default class EntryAbility extends FlutterAbility {
   public registerPlugins(ctx: Context, flutterEngine: FlutterEngine){
     this.addPlugin(new BackgroundServicePlugin()); // 加载插件
     this.addPlugin(new HomeWidgetPlugin());
-    this.addPlugin(new OhosVideoTranscoderPlugin());
+    // this.addPlugin(new OhosVideoTranscoderPlugin());
     
     //this.addPlugin(new HttpSSLOptionsPlugin());
 
@@ -84,6 +87,11 @@ export default class EntryAbility extends FlutterAbility {
     let permissionApiImpl = new PermissionApiImpl(super.getAbility().context);
     let viewIntentApiImpl = new ViewIntentApiImpl();
     let messenger = flutterEngine.dartExecutor.getBinaryMessenger();
+    new BasicMessageChannel<Object>(
+      messenger, 'dev.flutter.pigeon.immich_mobile.PasskeyHostApi.isSupported', StandardMessageCodec.INSTANCE,
+    ).setMessageHandler({
+      onMessage(_message: Object, reply: Reply<Object>): void { reply.reply([false]); },
+    });
     BackgroundWorkerLog.attach(new MethodChannel(messenger, 'immich/background_worker_diagnostics'));
     NativeSyncApiOhos.setup(messenger, nativeSyncApiImpl)
     LocalImageApiOhos.setup(messenger, localImageApiImpl);

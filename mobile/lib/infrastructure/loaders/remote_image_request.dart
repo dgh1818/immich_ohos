@@ -20,8 +20,7 @@ class RemoteImageRequest extends ImageRequest {
       uri,
       requestId: requestId,
       // AI HDR needs encoded bytes so the engine can perform the SDR -> HLG
-      // conversion on the client. OHOS currently returns encoded bytes for
-      // both values, while other producers may return decoded pixels.
+      // conversion on the client. JPEG XL needs NativeCore even here.
       preferEncoded: dynamicRangePolicy?.name == 'aiHdrAuto',
       width: decodeSize?.width.ceil(),
       height: decodeSize?.height.ceil(),

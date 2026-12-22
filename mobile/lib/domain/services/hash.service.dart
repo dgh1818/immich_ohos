@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/services.dart';
@@ -7,12 +6,11 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
-import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/trashed_local_asset.repository.dart';
 import 'package:immich_mobile/platform/native_sync_api_ohos.g.dart';
-import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:logging/logging.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -32,16 +30,15 @@ class HashService {
     required this._localAlbumRepository,
     required this._localAssetRepository,
     required this._trashedLocalAssetRepository,
-    required NativeSyncApiOhos nativeSyncApi,
+    required this._nativeSyncApi,
     bool Function()? cancelChecker,
     this._cancellation,
     int? batchSize,
-  }) : _nativeSyncApi = nativeSyncApi,
-       _cancelChecker = cancelChecker,
+  }) : _cancelChecker = cancelChecker,
        _batchSize = batchSize ?? kBatchHashFileLimit {
     // Stop the in-flight native hash call promptly on cancellation; the loops
     // below also observe [isCancelled] to bail between batches.
-    if (!Platform.isOhos) {
+    if (!CurrentPlatform.isOhos) {
       unawaited(_cancellation?.future.then((_) => _nativeSyncApi.cancelHashing().onError(_log.warning)));
     }
   }
@@ -54,7 +51,7 @@ class HashService {
   Future<void> hashAssets() async {
     _startedBackgroundTransfer = false;
     _log.info("Starting hashing of assets");
-    final isOhos = Platform.isOhos;
+    final isOhos = CurrentPlatform.isOhos;
     var hashingActive = true;
     Future<void>? cancelHashing;
     if (isOhos) {
@@ -90,7 +87,7 @@ class HashService {
         }
 
         final assetsToHash = await _localAlbumRepository.getAssetsToHash(album.id);
-        if (assetsToHash.isNotEmpty && !_startedBackgroundTransfer && Platform.isOhos) {
+        if (assetsToHash.isNotEmpty && !_startedBackgroundTransfer && isOhos) {
           _log.info('Requesting OHOS DATA_TRANSFER long-running task before hashing ${assetsToHash.length} assets');
           try {
             final notificationId = await _nativeSyncApi.startBackgroundTransfer();
@@ -142,9 +139,8 @@ class HashService {
       }
       stopwatch.stop();
       _log.info("Hashing took - ${stopwatch.elapsedMilliseconds}ms");
-      if (_startedBackgroundTransfer && Platform.isOhos) {
-        final backupEnabled = Store.get(StoreKey.enableBackup, false);
-        if (!backupEnabled) {
+      if (_startedBackgroundTransfer && isOhos) {
+        if (!SettingsRepository.instance.appConfig.backup.enabled) {
           try {
             await _nativeSyncApi.stopBackgroundTransfer();
             _log.info('Stopped OHOS DATA_TRANSFER long-running task after hashing');
@@ -230,7 +226,7 @@ class HashService {
         );
       }
       hashedCount++;
-      if (Platform.isOhos && toHashCount > 0) {
+      if (CurrentPlatform.isOhos && toHashCount > 0) {
         final progress = (hashedCount.toDouble() / toHashCount.toDouble()) * 100;
         try {
           await _nativeSyncApi.updateBackgroundTransferProgress(progress, "正在Hash ${album.name}", asset?.name ?? "");

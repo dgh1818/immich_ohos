@@ -16,6 +16,7 @@ import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
+import 'package:immich_mobile/services/ohos_live_photo_sidecar.service.dart';
 import 'package:mocktail/mocktail.dart';
 
 import '../fixtures/asset.stub.dart';
@@ -107,6 +108,51 @@ void main() {
       expect(task, isNotNull);
       expect(task!.fields['filename'], equals(asset.name));
       verify(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).called(1);
+    });
+
+    test('OHOS skips the background task when motion extraction fails', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.getMotionFileForAsset(asset)).thenAnswer((_) async => null);
+      expect(await sut.getUploadTask(asset), isNull);
+      verify(() => mockStorageRepository.getMotionFileForAsset(asset)).called(1);
+      verifyNever(() => mockStorageRepository.getFileForAsset(asset.id));
+    });
+
+    test('OHOS queues only the extracted video and links the original still after task restoration', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      final video = File('/cache/photo_manager/movingPhoto/live.mp4');
+      final still = File('/gallery/live.jpg');
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.getMotionFileForAsset(asset)).thenAnswer((_) async => video);
+      when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => still);
+      when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => 'live.jpg');
+
+      final task = (await sut.getUploadTask(asset))! as MultiUploadTask;
+      addTearDown(() => deleteOhosLivePhotoTaskSidecar(task));
+      verifyNever(() => entity.originFile);
+      verifyNever(() => mockStorageRepository.getFileForAsset(asset.id));
+      final restored = Task.createFromJson(jsonDecode(jsonEncode(task)) as Map<String, dynamic>);
+      expect(ohosLivePhotoTaskMediaPath(restored), video.path);
+      final identifier = ohosLivePhotoTaskContentIdentifier(restored);
+      expect(identifier, isNotEmpty);
+      final photo =
+          (await sut.getLivePhotoUploadTask(asset, 'video-id', contentIdentifier: identifier))! as MultiUploadTask;
+      addTearDown(() => deleteOhosLivePhotoTaskSidecar(photo));
+      expect(ohosLivePhotoTaskMediaPath(photo), still.path);
+      expect(ohosLivePhotoTaskContentIdentifier(photo), identifier);
+      expect(photo.fields['livePhotoVideoId'], 'video-id');
+      expect(photo.fields.containsKey('filename'), isFalse);
+      expect(photo.displayName, 'live.jpg');
+      expect(photo.headers.containsKey('x-immich-checksum'), isFalse);
     });
 
     test('should call getOriginalFilename for live photo', () async {

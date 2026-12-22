@@ -2,7 +2,15 @@ import nativeBuffer from 'libnative_buffer.so';
 
 export const INITIAL_BUFFER_SIZE = 32 * 1024;
 
+export interface DecodedImage {
+  pointer: number;
+  width: number;
+  height: number;
+}
+
 export interface NativeBufferModule {
+  decodeImage(data: ArrayBuffer | number, length: number, width: number, height: number, flag: number): DecodedImage | undefined;
+  cancelDecode(flag: number): void;
   allocate(size: number): number;
   free(ptr: number): void;
   realloc(ptr: number, size: number): number;

@@ -35,6 +35,13 @@ interface AssetInfo {
   playbackStyle: PlatformAssetPlaybackStyle;
 }
 
+interface PhotoSizeInfo {
+  id: string;
+  size: number;
+  modifiedAt: number;
+  stillSize: number;
+}
+
 interface HashAssetParams {
   uri: string;
   isCloud: boolean;
@@ -145,88 +152,48 @@ async function getAssetIdsForAlbumTask(
   albumPath: string
 ): Promise<string[]> {
   const assetsUri: string[] = [];
+  let fetchResultAlbum: photoAccessHelper.FetchResult<photoAccessHelper.Album> | undefined;
+  let photoFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined;
   try {
     const ctx = sendableContextManager.convertToContext(sendableCtx);
     const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(ctx);
-    const ownerAlbumIdKey = 'owner_album_id';
-
     const assetForAlbumfetchColumns: string[] = [
       photoAccessHelper.PhotoKeys.URI,
       photoAccessHelper.PhotoKeys.POSITION,
+      'owner_album_id',
     ];
-    if (deviceInfo.sdkApiVersion >= 22) {
-      assetForAlbumfetchColumns.push(ownerAlbumIdKey);
+    const predicates = new dataSharePredicates.DataSharePredicates();
+    predicates.equalTo(photoAccessHelper.AlbumKeys.URI, albumPath);
+    const fetchOptions: photoAccessHelper.FetchOptions = {
+      fetchColumns: [photoAccessHelper.AlbumKeys.URI],
+      predicates: predicates
+    };
+    fetchResultAlbum =
+      await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
+    if (fetchResultAlbum.getCount() == 0) {
+      fetchResultAlbum.close();
+      fetchResultAlbum =
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
     }
-    const specialAlbumLpaths = new Set<string>([
-      '/DCIM/Camera',
-      '/Pictures/Screenshots',
-      '/Pictures/Screenrecords',
-    ]);
-    let ownerAlbumId: number | null = null;
-    if (deviceInfo.sdkApiVersion == 22 && specialAlbumLpaths.has(albumPath)) {
-      try {
-        ownerAlbumId = await phAccessHelper.getAlbumIdByLpath(albumPath);
-      } catch (e) {
-        console.error(`getAlbumIdByLpath failed for ${albumPath}`, e);
-      }
+    if (fetchResultAlbum.getCount() == 0) {
+      fetchResultAlbum.close();
+      fetchResultAlbum =
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
     }
-
-    let photoFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined = undefined;
-
-    if (deviceInfo.sdkApiVersion == 22 && ownerAlbumId !== null) {
-      const photoPredicates = new dataSharePredicates.DataSharePredicates();
-      photoPredicates.equalTo(ownerAlbumIdKey, ownerAlbumId);
-      const photoFetchOptions: photoAccessHelper.FetchOptions = {
-        fetchColumns: assetForAlbumfetchColumns,
-        predicates: photoPredicates
-      };
-      photoFetchResult = await phAccessHelper.getAssets(photoFetchOptions);
-    } else {
-      const fetchColumns: string[] = [
-        photoAccessHelper.AlbumKeys.URI,
-      ];
-
-      const predicates = new dataSharePredicates.DataSharePredicates();
-      const albumId: photoAccessHelper.AlbumKeys = photoAccessHelper.AlbumKeys.URI;
-      predicates.equalTo(albumId, albumPath);
-
-      const fetchOptions: photoAccessHelper.FetchOptions = {
-        fetchColumns: fetchColumns,
-        predicates: predicates
-      };
-
-      let fetchResultAlbum: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
-      let album: photoAccessHelper.Album | undefined;
-      if (fetchResultAlbum.getCount() != 0) {
-        album = await fetchResultAlbum.getFirstObject();
-      } else {
-        fetchResultAlbum =
-          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY, fetchOptions)
-        if(fetchResultAlbum.getCount() != 0) {
-          album = await fetchResultAlbum.getFirstObject();
-        } else if(deviceInfo.sdkApiVersion >= 23){
-          fetchResultAlbum =
-            await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
-          album = await fetchResultAlbum.getFirstObject();
-        }
-
-      }
-
-      if (!album) {
-        return assetsUri;
-      }
-
-      const photoPredicates = new dataSharePredicates.DataSharePredicates();
-      const photoFetchOptions: photoAccessHelper.FetchOptions = {
-        fetchColumns: assetForAlbumfetchColumns,
-        predicates: photoPredicates
-      };
-      photoFetchResult = await album.getAssets(photoFetchOptions);
-    }
-
-    if (!photoFetchResult) {
+    if (fetchResultAlbum.getCount() == 0) {
       return assetsUri;
+    }
+    const album = await fetchResultAlbum.getFirstObject();
+    if (!album) {
+      throw new Error('Album query returned no album');
+    }
+    const photoFetchOptions: photoAccessHelper.FetchOptions = {
+      fetchColumns: assetForAlbumfetchColumns,
+      predicates: new dataSharePredicates.DataSharePredicates()
+    };
+    photoFetchResult = await album.getAssets(photoFetchOptions);
+    if (!photoFetchResult) {
+      throw new Error('Failed to query album assets');
     }
 
     while (!photoFetchResult.isAfterLast()) {
@@ -239,6 +206,10 @@ async function getAssetIdsForAlbumTask(
     }
   } catch (e) {
     console.error(`getAssetIdsForAlbumTask failed for ${albumPath}`, e);
+    throw new Error(String(e));
+  } finally {
+    photoFetchResult?.close();
+    fetchResultAlbum?.close();
   }
   return assetsUri;
 }
@@ -250,11 +221,11 @@ async function getAssetsForAlbumTask(
   updatedTimeCond?: number
 ): Promise<AssetInfo[]> {
   const results: AssetInfo[] = [];
+  let albumFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album> | undefined;
+  let photoFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined;
   try {
     const ctx = sendableContextManager.convertToContext(sendableCtx);
     const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(ctx);
-    const ownerAlbumIdKey = 'owner_album_id';
-
     const assetForAlbumfetchColumns: string[] = [
       photoAccessHelper.PhotoKeys.URI,
       photoAccessHelper.PhotoKeys.DISPLAY_NAME,
@@ -270,79 +241,47 @@ async function getAssetsForAlbumTask(
       photoAccessHelper.PhotoKeys.FAVORITE,
       photoAccessHelper.PhotoKeys.PHOTO_SUBTYPE,
       photoAccessHelper.PhotoKeys.POSITION,
+      'owner_album_id',
     ];
-    if (deviceInfo.sdkApiVersion >= 22) {
-      assetForAlbumfetchColumns.push(ownerAlbumIdKey);
-    }
-    const specialAlbumLpaths = new Set<string>([
-      '/DCIM/Camera',
-      '/Pictures/Screenshots',
-      '/Pictures/Screenrecords',
-    ]);
-    let ownerAlbumId: number | null = null;
-    if (deviceInfo.sdkApiVersion == 22 && specialAlbumLpaths.has(albumId)) {
-      try {
-        ownerAlbumId = await phAccessHelper.getAlbumIdByLpath(albumId);
-      } catch (e) {
-        console.error(`getAlbumIdByLpath failed for ${albumId}`, e);
-      }
-    }
-    let photoFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined = undefined;
 
     const predicatesPhoto: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
     if (updatedTimeCond != undefined) {
       predicatesPhoto.greaterThanOrEqualTo(photoAccessHelper.PhotoKeys.CHANGE_TIME, updatedTimeCond * 1000);
     }
-    if (deviceInfo.sdkApiVersion == 22 && ownerAlbumId !== null) {
-      predicatesPhoto.equalTo(ownerAlbumIdKey, ownerAlbumId);
-      const photoFetchOptions: photoAccessHelper.FetchOptions = {
-        fetchColumns: assetForAlbumfetchColumns,
-        predicates: predicatesPhoto
-      };
-      photoFetchResult = await phAccessHelper.getAssets(photoFetchOptions);
-    } else {
-      const predicatesAlbum: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
-      const albumName: photoAccessHelper.AlbumKeys = photoAccessHelper.AlbumKeys.URI;
-      const albumUri = albumId;
-      predicatesAlbum.equalTo(albumName, albumUri);
-
-      const albumFetchOptions: photoAccessHelper.FetchOptions = {
-        fetchColumns: [],
-        predicates: predicatesAlbum
-      };
-
-      let albumFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY,
+    const predicatesAlbum: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
+    predicatesAlbum.equalTo(photoAccessHelper.AlbumKeys.URI, albumId);
+    const albumFetchOptions: photoAccessHelper.FetchOptions = {
+      fetchColumns: [],
+      predicates: predicatesAlbum
+    };
+    albumFetchResult =
+      await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY,
+        albumFetchOptions);
+    if (albumFetchResult.getCount() == 0) {
+      albumFetchResult.close();
+      albumFetchResult =
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY,
           albumFetchOptions);
-      if (albumFetchResult.getCount() == 0 || albumFetchResult == undefined) {
-        albumFetchResult =
-          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY,
-            albumFetchOptions);
-      }
-
-      if(deviceInfo.sdkApiVersion >= 23) {
-        if(albumFetchResult.getCount()==0 || albumFetchResult == undefined) {
-          albumFetchResult =
-            await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY, albumFetchOptions);
-        }
-      }
-
-
-
-      const album = await albumFetchResult.getFirstObject();
-      if (!album) {
-        return results;
-      }
-
-      const photoFetchOptions: photoAccessHelper.FetchOptions = {
-        fetchColumns: assetForAlbumfetchColumns,
-        predicates: predicatesPhoto
-      };
-      photoFetchResult = await album.getAssets(photoFetchOptions);
     }
-
-    if (!photoFetchResult) {
+    if (albumFetchResult.getCount() == 0) {
+      albumFetchResult.close();
+      albumFetchResult =
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY, albumFetchOptions);
+    }
+    if (albumFetchResult.getCount() == 0) {
       return results;
+    }
+    const album = await albumFetchResult.getFirstObject();
+    if (!album) {
+      throw new Error('Album query returned no album');
+    }
+    const photoFetchOptions: photoAccessHelper.FetchOptions = {
+      fetchColumns: assetForAlbumfetchColumns,
+      predicates: predicatesPhoto
+    };
+    photoFetchResult = await album.getAssets(photoFetchOptions);
+    if (!photoFetchResult) {
+      throw new Error('Failed to query album assets');
     }
 
     while (!photoFetchResult.isAfterLast()) {
@@ -405,6 +344,105 @@ async function getAssetsForAlbumTask(
     }
   } catch (e) {
     console.error(`getAssetsForAlbumTask failed for ${albumId}`, e);
+    throw new Error(String(e));
+  } finally {
+    photoFetchResult?.close();
+    albumFetchResult?.close();
+  }
+  return results;
+}
+
+@Concurrent
+async function getPhotoSizesTask(
+  sendableCtx: sendableContextManager.SendableContext,
+  assetIds: string[],
+  stillAssetIds: string[]
+): Promise<PhotoSizeInfo[]> {
+  const results: PhotoSizeInfo[] = [];
+  const stillWanted = new Set<string>(stillAssetIds);
+  const helper = photoAccessHelper.getPhotoAccessHelper(sendableContextManager.convertToContext(sendableCtx));
+  for (let offset = 0; offset < assetIds.length; offset += 128) {
+    const batch = assetIds.slice(offset, offset + 128);
+    const wanted = new Set<string>(batch);
+    const names: string[] = [];
+    let useNames = batch.length > 1;
+    for (const uri of batch) {
+      try {
+        const name = decodeURIComponent(uri.substring(uri.lastIndexOf('/') + 1));
+        if (!name) {
+          useNames = false;
+        }
+        names.push(name);
+      } catch (_) {
+        useNames = false;
+      }
+    }
+    const queries = useNames ? [''] : batch.slice();
+    for (const uri of queries) {
+      const predicates = new dataSharePredicates.DataSharePredicates();
+      if (uri) {
+        predicates.equalTo(photoAccessHelper.PhotoKeys.URI, uri);
+      } else {
+        predicates.in(photoAccessHelper.PhotoKeys.DISPLAY_NAME, names);
+      }
+      let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined;
+      try {
+        fetchResult = await helper.getAssets({
+          fetchColumns: [photoAccessHelper.PhotoKeys.URI, photoAccessHelper.PhotoKeys.SIZE,
+            photoAccessHelper.PhotoKeys.DATE_MODIFIED, photoAccessHelper.PhotoKeys.POSITION,
+            photoAccessHelper.PhotoKeys.PHOTO_SUBTYPE, 'owner_album_id'],
+          predicates: predicates,
+        });
+        while (!fetchResult.isAfterLast()) {
+          const asset = await fetchResult.getNextObject();
+          if (!wanted.has(asset.uri)) {
+            continue;
+          }
+          wanted.delete(asset.uri);
+          try {
+            if (asset.get(photoAccessHelper.PhotoKeys.POSITION) === photoAccessHelper.PositionType.CLOUD) {
+              continue;
+            }
+            const size = asset.get(photoAccessHelper.PhotoKeys.SIZE).valueOf() as number;
+            let stillSize = -1;
+            if (stillWanted.has(asset.uri)) {
+              stillSize = 0;
+              if (asset.get(photoAccessHelper.PhotoKeys.PHOTO_SUBTYPE) === photoAccessHelper.PhotoSubtype.MOVING_PHOTO) {
+                let file: fs.File | undefined;
+                try {
+                  file = fs.openSync(asset.uri, fs.OpenMode.READ_ONLY);
+                  stillSize = fs.statSync(file.fd).size;
+                } catch (_) {
+                  stillSize = 0;
+                } finally {
+                  if (file) {
+                    try {
+                      fs.closeSync(file);
+                    } catch (_) {
+                    }
+                  }
+                }
+              }
+            }
+            results.push({
+              id: asset.uri,
+              size: size,
+              modifiedAt: asset.get(photoAccessHelper.PhotoKeys.DATE_MODIFIED).valueOf() as number,
+              stillSize: stillSize,
+            });
+          } catch (_) {
+          }
+        }
+      } catch (_) {
+      } finally {
+        fetchResult?.close();
+      }
+      if (!uri) {
+        for (const missingUri of wanted) {
+          queries.push(missingUri);
+        }
+      }
+    }
   }
   return results;
 }
@@ -432,13 +470,15 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       ],
       predicates: predicates,
     };
-    if (deviceInfo.sdkApiVersion >= 22) {
-      fetchOption.fetchColumns?.push('owner_album_id');
-    }
+    fetchOption.fetchColumns?.push('owner_album_id');
 
     try {
       const fetchResult = await phAccessHelper.getAssets(fetchOption);
-      return await fetchResult.getFirstObject();
+      try {
+        return await fetchResult.getFirstObject();
+      } finally {
+        fetchResult.close();
+      }
     } catch (e) {
       console.error(`getAssetByUri failed for ${uri}`, e);
       return null;
@@ -586,7 +626,6 @@ export class MessagesImplBase extends NativeSyncApiOhos {
   }
 
   private ctx?: common.Context;
-  private readonly TAG = "NativeSyncApiBase";
   private liveNotificationId: number = -1;
   private lastLiveNotificationUpdatedAt: number = 0;
   private continuousTaskId: number = 0;
@@ -596,259 +635,52 @@ export class MessagesImplBase extends NativeSyncApiOhos {
     this.ctx = context;
   }
 
-  protected async getCursor(
-    volume: string,
-    albumId?: string,
-    fetchColumns: string[] = [
-      photoAccessHelper.PhotoKeys.URI,
-      photoAccessHelper.PhotoKeys.DISPLAY_NAME,
-      photoAccessHelper.PhotoKeys.DATE_TAKEN,
-      photoAccessHelper.PhotoKeys.DATE_ADDED,
-      photoAccessHelper.PhotoKeys.DATE_MODIFIED,
-      photoAccessHelper.PhotoKeys.PHOTO_TYPE,
-      //photoAccessHelper.PhotoKeys.,
-      photoAccessHelper.PhotoKeys.WIDTH,
-      photoAccessHelper.PhotoKeys.HEIGHT,
-      photoAccessHelper.PhotoKeys.DURATION,
-      photoAccessHelper.PhotoKeys.ORIENTATION,
-      photoAccessHelper.PhotoKeys.FAVORITE
-    ],
-    extraPredicates?: dataSharePredicates.DataSharePredicates
-  ): Promise<photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | null> {
-    console.error("MessagesImplBase 2 ")
-    const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
-    const preds = extraPredicates ?? new dataSharePredicates.DataSharePredicates();
-    const resolvedFetchColumns = [...fetchColumns];
-    if (deviceInfo.sdkApiVersion >= 22) {
-      resolvedFetchColumns.push('owner_album_id');
-    }
-
-    const fetchOptions: photoAccessHelper.FetchOptions = {
-      fetchColumns: resolvedFetchColumns,
-      predicates: preds
-      // 视 SDK 可加分页/排序参数
-    };
-
-    try {
-      const fetchResult = await phAccessHelper.getAssets(fetchOptions);
-      return fetchResult;
-    } catch (err) {
-      console.error(this.TAG + ' getCursor failed:', err);
-      return null;
-    }
-  }
-
   public override async getAlbums(result: Result<Array<PlatformAlbum>>) {
-    console.error("MessagesImplBase 4 ")
-    if (this.isUiContext(this.ctx)) {
-      let atManager = abilityAccessCtrl.createAtManager();
-      atManager.requestPermissionsFromUser(this.ctx, ["ohos.permission.MEDIA_LOCATION","ohos.permission.READ_IMAGEVIDEO","ohos.permission.WRITE_IMAGEVIDEO"]).then((data) => {
-        //console.info("data permissions:" + data.permissions);
-
-      }).catch((err: BusinessError) => {
-        console.error(`code: ${err.code}, message: ${err.message}`);
-      })
-    } else {
-      console.info("No UI context, skip permission request");
-    }
-    let albums: PlatformAlbum[] = [];
-    //let albumsCount: Map<string, number>;
-
-    let fetchColumns: string[] = [
-      photoAccessHelper.AlbumKeys.URI,
-      photoAccessHelper.AlbumKeys.ALBUM_NAME,
-    ];
-
-    let predicates: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
-    //predicates.orderByAsc(photoAccessHelper.AlbumKeys.URI);
-    let fetchOptions: photoAccessHelper.FetchOptions = {
-      fetchColumns: [photoAccessHelper.AlbumKeys.CHANGE_TIME],
-      predicates: predicates
-    };
-    let phAccessHelper: photoAccessHelper.PhotoAccessHelper;
-
-    //let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album>;
-
-    let assets_user: Array<photoAccessHelper.Album> = [];
-    let assets_system: Array<photoAccessHelper.Album> = [];
-    let assets_application: Array<photoAccessHelper.Album> = [];
-    let assets_count_map: Map<number, number> = new Map();
-    let assets_update_map: Map<number, number|undefined> = new Map();
-
+    const albums: PlatformAlbum[] = [];
     try {
-      phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
-      let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
-      let fetchResult_sysytem: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
-
-      let fetchResult_application: photoAccessHelper.FetchResult<photoAccessHelper.Album>|undefined = undefined;
-
-      if(deviceInfo.sdkApiVersion >= 23) {
-        fetchResult_application =
-          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY, fetchOptions);
+      if (this.isUiContext(this.ctx)) {
+        await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.ctx,
+          ["ohos.permission.MEDIA_LOCATION", "ohos.permission.READ_IMAGEVIDEO", "ohos.permission.WRITE_IMAGEVIDEO"]);
       }
-
-
-      //let album: photoAccessHelper.Album = await fetchResult.getFirstObject();
-      let iter: number = 0;
-      // await fetchResult.getFirstObject();
-      // await fetchResult_sysytem.getFirstObject();
-
-      while (!fetchResult.isAfterLast()) {
-        let asset = await fetchResult.getNextObject()
-        assets_user.push(asset);
-        //assets_count_map.set(iter, asset.count)
-
-        //assets_update_map.set(iter,asset.changeTime)
-        console.info('getAlbums' + asset.albumName);
-        iter++;
-      }
-
-      if(fetchResult_application) {
-        while (!fetchResult_application.isAfterLast()) {
-          let asset = await fetchResult_application.getNextObject()
-          assets_application.push(asset);
-          //assets_count_map.set(iter, asset.count)
-          //assets_update_map.set(iter,asset.changeTime)
-          console.info('getAlbums' + asset.albumName);
-          iter++;
+      const helper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
+      const types = [photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumType.USER,
+        photoAccessHelper.AlbumType.SOURCE];
+      for (const type of types) {
+        const rows = await helper.getAlbums(type, photoAccessHelper.AlbumSubtype.ANY, {
+          fetchColumns: [photoAccessHelper.AlbumKeys.CHANGE_TIME],
+          predicates: new dataSharePredicates.DataSharePredicates()
+        });
+        try {
+          while (!rows.isAfterLast()) {
+            const entry = await rows.getNextObject();
+            let name = entry.albumName ?? '';
+            if (type === photoAccessHelper.AlbumType.SYSTEM && !name.trim()) {
+              const subtype = entry.albumSubtype;
+              switch (subtype) {
+                case photoAccessHelper.AlbumSubtype.FAVORITE:
+                  name = 'Favorites';
+                  break;
+                case photoAccessHelper.AlbumSubtype.VIDEO:
+                  name = 'Videos';
+                  break;
+                case photoAccessHelper.AlbumSubtype.IMAGE:
+                  name = 'Images';
+                  break;
+                default:
+                  name = '';
+                  break;
+              }
+            }
+            const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
+            albums.push(new PlatformAlbum(entry.albumUri ?? '', name, false, entry.count ?? 0, updatedAt));
+          }
+        } finally {
+          rows.close();
         }
-      }
-
-
-
-      while (!fetchResult_sysytem.isAfterLast()) {
-        let asset = await fetchResult_sysytem.getNextObject()
-        assets_system.push(asset);
-        //assets_count_map.set(iter, asset.count)
-        //assets_update_map.set(iter,asset.changeTime)
-        console.info('getAlbums' + asset.albumName);
-        iter++;
       }
     } catch (e) {
-      console.error('getAlbums', e);
       result.error(new FlutterError('get-albums-failed', 'PhotoAccessHelper', String(e)));
       return;
-    }
-    let iter: number = 0;
-    //let sortedMap = this.sortMapByValue(assets_count_map);
-    for (let entry of assets_system) {
-      //for (let entry of sortedMap) {
-      //let currrent_asset = assets[entry[0]];
-
-
-
-      const path = entry.albumUri ?? '';
-      let name = entry.albumName ?? '';
-
-      const hasName = name.trim().length > 0;
-      if (!hasName) {
-        const subtype = entry.albumSubtype;
-        switch (subtype) {
-          case photoAccessHelper.AlbumSubtype.FAVORITE:
-            name = 'Favorites';
-            break;
-          case photoAccessHelper.AlbumSubtype.VIDEO:
-            name = 'Videos';
-            break;
-          case photoAccessHelper.AlbumSubtype.IMAGE:
-            name = 'Images';
-            break;
-          default:
-            name = '';
-            break;
-        }
-      }
-
-
-      const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
-      const isCloud: boolean = false;
-      const assetCount = entry.count ?? 0;
-
-      let album = new PlatformAlbum(path, name, isCloud, assetCount, updatedAt)
-      albums.push(album);
-    }
-
-    for (let entry of assets_user) {
-      //for (let entry of sortedMap) {
-      //let currrent_asset = assets[entry[0]];
-
-
-
-      //let uri_input: string[] = [currrent_asset.albumUri];
-
-
-
-
-      const path = entry.albumUri ?? '';
-      let name = entry.albumName ?? '';
-      const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
-      const isCloud: boolean = false;
-      const assetCount = entry.count ?? 0;
-
-      let album = new PlatformAlbum(path, name, isCloud, assetCount, updatedAt)
-      albums.push(album);
-    }
-
-    for (let entry of assets_application) {
-      //for (let entry of sortedMap) {
-      //let currrent_asset = assets[entry[0]];
-
-
-
-      //let uri_input: string[] = [currrent_asset.albumUri];
-
-
-
-
-      const path = entry.albumUri ?? '';
-      let name = entry.albumName ?? '';
-      const updatedAt = entry.changeTime === undefined ? -1 : Math.floor(entry.changeTime / 1000);
-      const isCloud: boolean = false;
-      const assetCount = entry.count ?? 0;
-
-      let album = new PlatformAlbum(path, name, isCloud, assetCount, updatedAt)
-      albums.push(album);
-    }
-
-    if (deviceInfo.sdkApiVersion == 22) {
-      const specialAlbumLpaths = [
-        '/DCIM/Camera',
-        '/Pictures/Screenshots',
-        '/Pictures/Screenrecords',
-      ];
-      for (const lpath of specialAlbumLpaths) {
-        let ownerAlbumId: number | null = null;
-        try {
-          ownerAlbumId = await phAccessHelper.getAlbumIdByLpath(lpath);
-        } catch (e) {
-          console.error(`getAlbumIdByLpath failed for ${lpath}`, e);
-        }
-        if (ownerAlbumId === null) {
-          continue;
-        }
-        let assetCount = 0;
-        try {
-          const predicates = new dataSharePredicates.DataSharePredicates();
-          predicates.equalTo('owner_album_id', ownerAlbumId);
-          const fetchOptions: photoAccessHelper.FetchOptions = {
-            fetchColumns: [
-              photoAccessHelper.PhotoKeys.URI,
-              'owner_album_id',
-            ],
-            predicates: predicates
-          };
-          const fetchResult = await phAccessHelper.getAssets(fetchOptions);
-          assetCount = fetchResult.getCount();
-        } catch (e) {
-          console.error(`getAlbums owner_album_id count failed for ${lpath}`, e);
-        }
-        const lastSlash = lpath.lastIndexOf('/');
-        const name = lastSlash >= 0 && lastSlash + 1 < lpath.length ? lpath.substring(lastSlash + 1) : lpath;
-        const extraAlbum = new PlatformAlbum(lpath, name, false, assetCount, -1);
-        albums.push(extraAlbum);
-      }
     }
 
     // Sort albums by id to align with Android ordering expectations.
@@ -886,7 +718,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
   public override async getAssetIdsForAlbum(albumPath: string, result: Result<Array<string>>) {
     console.error("MessagesImplBase 6 ")
     if (!this.ctx) {
-      result.success([]);
+      result.error(new FlutterError('get-asset-ids-failed', 'PhotoAccessHelper', 'Context unavailable'));
       return;
     }
     if (this.isUiContext(this.ctx)) {
@@ -898,17 +730,20 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       const sendableCtx = sendableContextManager.convertFromContext(this.ctx);
       const task = new taskpool.Task(getAssetIdsForAlbumTask, sendableCtx, albumPath);
       const assetsUri = await taskpool.execute(task, taskpool.Priority.MEDIUM) as string[] | undefined;
-      result.success(assetsUri ?? []);
+      if (!assetsUri) {
+        throw new Error('Album asset ID query returned no result');
+      }
+      result.success(assetsUri);
     } catch (e) {
       console.error(`getAssetIdsForAlbum taskpool error for ${albumPath}`, e);
-      result.success([]);
+      result.error(new FlutterError('get-asset-ids-failed', 'PhotoAccessHelper', String(e)));
     }
   }
 
   public override async getAssetsCountSince(albumPath: string, timestamp: number, result: Result<number>) {
     console.error("MessagesImplBase 7 ")
     if (!this.ctx) {
-      result.success(0);
+      result.error(new FlutterError('get-assets-count-failed', 'PhotoAccessHelper', 'Context unavailable'));
       return;
     }
     if (this.isUiContext(this.ctx)) {
@@ -916,146 +751,86 @@ export class MessagesImplBase extends NativeSyncApiOhos {
         ["ohos.permission.MEDIA_LOCATION","ohos.permission.READ_IMAGEVIDEO","ohos.permission.WRITE_IMAGEVIDEO"])
         .catch((err: BusinessError) => console.error(`code: ${err.code}, message: ${err.message}`));
     }
-    const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
-
     let assetsCountfetchColumns: string[] = [
       photoAccessHelper.PhotoKeys.URI,
       photoAccessHelper.PhotoKeys.DATE_ADDED,
       photoAccessHelper.PhotoKeys.POSITION,
       photoAccessHelper.PhotoKeys.DATE_MODIFIED,
+      'owner_album_id',
+      photoAccessHelper.PhotoKeys.CHANGE_TIME,
     ];
-    if (deviceInfo.sdkApiVersion >= 22) {
-      assetsCountfetchColumns.push('owner_album_id');
-    }
-    if (deviceInfo.sdkApiVersion >= 23) {
-      assetsCountfetchColumns.push(photoAccessHelper.PhotoKeys.CHANGE_TIME);
-    }
 
     let count: number = 0;
-    let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset>;
+    let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined;
+    let albumFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album> | undefined;
     try {
-      let ownerAlbumId: number | null = null;
-      const specialAlbumLpaths = new Set<string>([
-        '/DCIM/Camera',
-        '/Pictures/Screenshots',
-        '/Pictures/Screenrecords',
-      ]);
-      if (deviceInfo.sdkApiVersion == 22 && specialAlbumLpaths.has(albumPath)) {
-        try {
-          ownerAlbumId = await phAccessHelper.getAlbumIdByLpath(albumPath);
-        } catch (e) {
-          console.error(`getAlbumIdByLpath failed for ${albumPath}`, e);
-        }
-      }
-      if (deviceInfo.sdkApiVersion == 22 && ownerAlbumId !== null) {
-        let predicates: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
-        predicates.equalTo('owner_album_id', ownerAlbumId);
+      const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
+      let albumId: photoAccessHelper.AlbumKeys = photoAccessHelper.AlbumKeys.URI;
+      let predicates_album = new dataSharePredicates.DataSharePredicates();
+      predicates_album.equalTo(albumId, albumPath);
 
-        let getAssetsCountetchOptions: photoAccessHelper.FetchOptions = {
-          fetchColumns: assetsCountfetchColumns,
-          predicates: predicates
-        };
-        fetchResult = await phAccessHelper.getAssets(getAssetsCountetchOptions);
-      } else {
-        let albumId: photoAccessHelper.AlbumKeys = photoAccessHelper.AlbumKeys.URI;
-        let predicates_album = new dataSharePredicates.DataSharePredicates();
-        predicates_album.equalTo(albumId, albumPath);
+      let fetchOptions: photoAccessHelper.FetchOptions = {
+        fetchColumns: [],
+        predicates: predicates_album
+      };
 
-        let fetchOptions: photoAccessHelper.FetchOptions = {
-          fetchColumns: [],
-          predicates: predicates_album
-        };
+      albumFetchResult =
+        await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.USER_GENERIC,
+          fetchOptions);
 
-        let albumFetchResult: photoAccessHelper.FetchResult<photoAccessHelper.Album> =
-          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.USER, photoAccessHelper.AlbumSubtype.USER_GENERIC,
+      if (albumFetchResult.getCount() == 0) {
+        albumFetchResult.close();
+        albumFetchResult =
+          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY,
             fetchOptions);
-
-        if (albumFetchResult.getCount() == 0 || albumFetchResult == undefined) {
-          albumFetchResult =
-            await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SYSTEM, photoAccessHelper.AlbumSubtype.ANY,
-              fetchOptions);
-        }
-
-        if(deviceInfo.sdkApiVersion >= 23) {
-          if (albumFetchResult.getCount() == 0 || albumFetchResult == undefined) {
-            albumFetchResult =
-              await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY,
-                fetchOptions);
-          }
-        }
-
-        if (albumFetchResult == undefined || albumFetchResult.getCount() == 0) {
-          result.success(0);
-          return;
-        }
-
-        let album_result = await albumFetchResult.getFirstObject();
-        if (album_result == undefined) {
-          result.success(0);
-          return;
-        }
-        //console.error('7:albumFetchResult.getFirstObject() success')
-
-        let predicates: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
-        if(deviceInfo.sdkApiVersion >= 23) {
-          predicates.greaterThanOrEqualTo(photoAccessHelper.PhotoKeys.CHANGE_TIME, timestamp * 1000)
-        }
-
-        let getAssetsCountetchOptions: photoAccessHelper.FetchOptions = {
-          fetchColumns: assetsCountfetchColumns,
-          predicates: predicates
-        };
-
-        fetchResult = await album_result.getAssets(getAssetsCountetchOptions);
-      }
-    } catch (err) {
-      console.error(err);
-      console.error('getAssetsCountSince undefined')
-      result.success(0);
-      return;
-    }
-
-    if (fetchResult.getCount() == 0) {
-      console.error('getAssetsCountSince count:0')
-      return result.success(0);
-    }
-
-    //await fetchResult!.getFirstObject();
-    while (!fetchResult.isAfterLast()) {
-
-      let current_asset = await fetchResult.getNextObject();
-      let position = current_asset.get(photoAccessHelper.PhotoKeys.POSITION) as photoAccessHelper.PositionType;
-      if(position==photoAccessHelper.PositionType.CLOUD) {
-        continue;
       }
 
-      if(deviceInfo.sdkApiVersion < 23) {
+      if (albumFetchResult.getCount() == 0) {
+        albumFetchResult.close();
+        albumFetchResult =
+          await phAccessHelper.getAlbums(photoAccessHelper.AlbumType.SOURCE, photoAccessHelper.AlbumSubtype.ANY,
+            fetchOptions);
+      }
 
-        let time_modified = current_asset.get(photoAccessHelper.PhotoKeys.DATE_MODIFIED).valueOf() as number;
+      if (albumFetchResult == undefined) {
+        throw new Error('Album query returned no result');
+      }
+      if (albumFetchResult.getCount() == 0) {
+        result.success(0);
+        return;
+      }
 
-        if (time_modified <= timestamp) {
+      let album_result = await albumFetchResult.getFirstObject();
+      if (album_result == undefined) {
+        throw new Error('Album query returned no album');
+      }
+      //console.error('7:albumFetchResult.getFirstObject() success')
+
+      let predicates: dataSharePredicates.DataSharePredicates = new dataSharePredicates.DataSharePredicates();
+      predicates.greaterThanOrEqualTo(photoAccessHelper.PhotoKeys.CHANGE_TIME, timestamp * 1000)
+
+      let getAssetsCountetchOptions: photoAccessHelper.FetchOptions = {
+        fetchColumns: assetsCountfetchColumns,
+        predicates: predicates
+      };
+
+      fetchResult = await album_result.getAssets(getAssetsCountetchOptions);
+      while (!fetchResult.isAfterLast()) {
+        let current_asset = await fetchResult.getNextObject();
+        let position = current_asset.get(photoAccessHelper.PhotoKeys.POSITION) as photoAccessHelper.PositionType;
+        if (position == photoAccessHelper.PositionType.CLOUD) {
           continue;
         }
+        count++;
       }
-
-
-      let id = current_asset.get(photoAccessHelper.PhotoKeys.URI).valueOf() as string;
-      let res: boolean = false;
-      // try {
-      //   res = fs.accessSync(id);
-      //
-      // } catch (err) {
-      //   console.error("accessSync failed with error message: " + err.message + ", error code: " + err.code);
-      // }
-
-      // if (!res) {
-      //   continue;
-      // }
-      count++;
+      result.success(count);
+    } catch (err) {
+      console.error('getAssetsCountSince failed', err);
+      result.error(new FlutterError('get-assets-count-failed', 'PhotoAccessHelper', String(err)));
+    } finally {
+      fetchResult?.close();
+      albumFetchResult?.close();
     }
-
-    return result.success(count);
-
   }
 
   /**
@@ -1291,7 +1066,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
   public override async getAssetsForAlbum(albumId: string, updatedTimeCond: number, result: Result<Array<PlatformAsset>>) {
     console.error("MessagesImplBase 8 ")
     if (!this.ctx) {
-      result.success([]);
+      result.error(new FlutterError('get-assets-for-album-failed', 'PhotoAccessHelper', 'Context unavailable'));
       return;
     }
     if (this.isUiContext(this.ctx)) {
@@ -1314,7 +1089,10 @@ export class MessagesImplBase extends NativeSyncApiOhos {
         ? new taskpool.Task(getAssetsForAlbumTask, sendableCtx, albumId)
         : new taskpool.Task(getAssetsForAlbumTask, sendableCtx, albumId, updatedTimeCond);
       const assetInfos = await taskpool.execute(task, taskpool.Priority.MEDIUM) as AssetInfo[] | undefined;
-      for (const info of assetInfos ?? []) {
+      if (!assetInfos) {
+        throw new Error('Album asset query returned no result');
+      }
+      for (const info of assetInfos) {
         const asset: PlatformAsset = new PlatformAsset(
           info.id,
           info.name ?? "",
@@ -1335,11 +1113,30 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       }
     } catch (e) {
       console.error(`getAssetsForAlbum taskpool error for ${albumId}`, e);
-      result.success([]);
+      result.error(new FlutterError('get-assets-for-album-failed', 'PhotoAccessHelper', String(e)));
       return;
     }
     result.success(assetResult);
     return;
+  }
+
+  public override async getPhotoSizes(assetIds: string[], stillAssetIds: string[], result: Result<Map<string, Array<number>>>) {
+    if (!this.ctx) {
+      result.error(new FlutterError('get-photo-sizes-failed', 'PhotoAccessHelper', 'Context unavailable'));
+      return;
+    }
+    try {
+      const sendableCtx = sendableContextManager.convertFromContext(this.ctx);
+      const task = new taskpool.Task(getPhotoSizesTask, sendableCtx, assetIds, stillAssetIds);
+      const sizes = await taskpool.execute(task, taskpool.Priority.MEDIUM) as PhotoSizeInfo[];
+      const mapped = new Map<string, Array<number>>();
+      for (const size of sizes) {
+        mapped.set(size.id, [size.size, size.modifiedAt, size.stillSize]);
+      }
+      result.success(mapped);
+    } catch (error) {
+      result.error(new FlutterError('get-photo-sizes-failed', 'PhotoAccessHelper', String(error)));
+    }
   }
 
   override getPathFromUri(uri: string, result: Result<string>): void {

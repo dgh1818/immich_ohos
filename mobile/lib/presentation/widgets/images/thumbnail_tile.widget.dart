@@ -149,8 +149,8 @@ class _ThumbnailTileState extends ConsumerState<ThumbnailTile> with TickerProvid
       if (storageIndicator)
         switch (asset.storage) {
           AssetState.local => const Positioned(right: 10, bottom: 6, child: _TileOverlayIcon(Icons.cloud_off_outlined)),
-          AssetState.remote => const Positioned(right: 10, bottom: 6, child: _TileOverlayIcon(Icons.cloud_outlined)),
-          AssetState.merged => const Positioned(
+          AssetState.remote when asset is! RemoteAsset || !asset.isWeaklyMatched => const Positioned(right: 10, bottom: 6, child: _TileOverlayIcon(Icons.cloud_outlined)),
+          AssetState.remote || AssetState.merged => const Positioned(
             right: 10,
             bottom: 6,
             child: _TileOverlayIcon(Icons.cloud_done_outlined),

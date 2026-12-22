@@ -91,7 +91,7 @@ export interface Result<T> {
 /* Generated abstract class from Pigeon that represents a handler of messages from Flutter.*/
 export abstract class LocalImageApiOhos {
 
-  abstract requestImage(assetId: string, requestId: number, width: number, height: number, isVideo: boolean, preferEncoded: boolean, result: Result<Map<string, Object> | undefined>): void;
+  abstract requestImage(assetId: string, requestId: number, width: number, height: number, isVideo: boolean, preferEncoded: boolean, allowHdr: boolean, result: Result<Map<string, Object> | undefined>): void;
 
   abstract cancelRequest(requestId: number): void;
 
@@ -115,8 +115,8 @@ export abstract class LocalImageApiOhos {
                   return;
               }
               let args: Array<Object> = message as Array<Object>;
-              if (args.length < 6) {
-                  reply.reply(wrapError(new Error('Invalid Pigeon message: expected at least 6 argument(s).')));
+              if (args.length < 7) {
+                  reply.reply(wrapError(new Error('Invalid Pigeon message: expected at least 7 argument(s).')));
                   return;
               }
               class ResultImp implements Result<Map<string, Object> | undefined>{
@@ -133,7 +133,7 @@ export abstract class LocalImageApiOhos {
               }
               let resultCallback: Result<Map<string, Object> | undefined> = new ResultImp();
 
-              api!.requestImage(args[0] as string, args[1] as number, args[2] as number, args[3] as number, args[4] as boolean, args[5] as boolean, resultCallback);
+              api!.requestImage(args[0] as string, args[1] as number, args[2] as number, args[3] as number, args[4] as boolean, args[5] as boolean, args[6] as boolean, resultCallback);
             } });
       } else {
         channel.setMessageHandler(null);

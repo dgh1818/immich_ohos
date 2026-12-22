@@ -42,24 +42,16 @@ class SyncStreamService {
   final Completer<void>? _cancellation;
 
   SyncStreamService({
-    required SyncApiRepository syncApiRepository,
-    required SyncStreamRepository syncStreamRepository,
-    required LocalAssetRepository localAssetRepository,
-    required TrashedLocalAssetRepository trashedLocalAssetRepository,
-    required AssetMediaRepository assetMediaRepository,
-    required DevicePermissionRepository permissionRepository,
-    required SyncMigrationRepository syncMigrationRepository,
-    required ApiService api,
-    Completer<void>? cancellation,
-  }) : _syncApiRepository = syncApiRepository,
-       _syncStreamRepository = syncStreamRepository,
-       _localAssetRepository = localAssetRepository,
-       _trashedLocalAssetRepository = trashedLocalAssetRepository,
-       _assetMediaRepository = assetMediaRepository,
-       _permissionRepository = permissionRepository,
-       _syncMigrationRepository = syncMigrationRepository,
-       _api = api,
-       _cancellation = cancellation;
+    required this._syncApiRepository,
+    required this._syncStreamRepository,
+    required this._localAssetRepository,
+    required this._trashedLocalAssetRepository,
+    required this._assetMediaRepository,
+    required this._permissionRepository,
+    required this._syncMigrationRepository,
+    required this._api,
+    this._cancellation,
+  });
 
   bool get isCancelled => _cancellation?.isCompleted ?? false;
 
@@ -85,19 +77,33 @@ class SyncStreamService {
 
     // Start the sync stream and handle events
     bool shouldReset = false;
+    bool completed = false;
+    Future<void> processEvents(List<SyncEvent> events, Function() abort, Function() reset) async {
+      await _handleEvents(events, abort, reset);
+      if (!isCancelled && events.any((event) => event.type == SyncEntityType.syncCompleteV1)) {
+        completed = true;
+      }
+    }
+
     await _syncApiRepository.streamChanges(
-      _handleEvents,
+      processEvents,
       serverVersion: serverVersion,
       onReset: () => shouldReset = true,
       abortSignal: _cancellation?.future,
     );
     if (shouldReset) {
       _logger.info("Resetting sync state as requested by server");
+      completed = false;
       await _syncApiRepository.streamChanges(
-        _handleEvents,
+        processEvents,
         serverVersion: serverVersion,
         abortSignal: _cancellation?.future,
       );
+    }
+
+    if (!completed || isCancelled) {
+      _logger.warning('Remote sync ended without a complete checkpoint');
+      return false;
     }
 
     previousLength = migrations.length;

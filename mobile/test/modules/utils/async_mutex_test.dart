@@ -19,5 +19,19 @@ void main() {
       expect(0, lock.enqueued);
       expect(events, [1, 2, 3, 4]);
     });
+
+    test('a handled operation error is not emitted again when the next operation runs', () async {
+      final errors = <Object>[];
+      final zone = Zone.current.fork(
+        specification: ZoneSpecification(handleUncaughtError: (_, _, _, error, _) => errors.add(error)),
+      );
+      await zone.run(() async {
+        final lock = AsyncMutex();
+        await expectLater(lock.run<void>(() async => throw StateError('expected')), throwsStateError);
+        expect(await lock.run(() async => 42), 42);
+        await Future<void>.delayed(Duration.zero);
+      });
+      expect(errors, isEmpty);
+    });
   });
 }

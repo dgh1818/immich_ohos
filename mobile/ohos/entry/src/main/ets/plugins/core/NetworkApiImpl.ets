@@ -274,7 +274,10 @@ export class NetworkApiImpl extends NetworkApi {
   }
 
   override clearCookies(): void {
-    this.setRequestHeaders(new Map<string, string>(), [], undefined);
+    if (this.ctx) {
+      URLSessionManager.clearCookies(this.ctx);
+    }
+    this.syncRequestStateToCurl(new Map<string, string>(), [], null);
   }
 
   override getAppGroupId(): string {

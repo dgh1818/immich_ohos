@@ -12,6 +12,7 @@ final castProvider = StateNotifierProvider<CastNotifier, CastManagerState>(
 );
 
 class CastNotifier extends StateNotifier<CastManagerState> {
+  // more cast providers can be added here (ie Fcast)
   final GCastService _gCastService;
   final Ref _ref;
 

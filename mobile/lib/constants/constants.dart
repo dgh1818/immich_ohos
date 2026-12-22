@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 
 const String kMobileMetadataKey = "mobile-app";
 
@@ -11,7 +11,7 @@ const int kLogTruncateThreshold = 3000;
 const int kSyncEventBatchSize = 5000;
 
 // Hash batch limits
-final int kBatchHashFileLimit = Platform.isIOS || Platform.isOhos ? 32 : 512;
+final int kBatchHashFileLimit = CurrentPlatform.isIOS || CurrentPlatform.isOhos ? 32 : 512;
 const int kBatchHashSizeLimit = 1024 * 1024 * 1024; // 1GB
 
 // Secure storage keys

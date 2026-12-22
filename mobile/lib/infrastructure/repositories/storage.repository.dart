@@ -1,10 +1,12 @@
 // ignore_for_file: avoid_slow_async_io
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/platform/native_sync_api_ohos.g.dart';
+import 'package:immich_mobile/services/ohos_live_photo_upload.dart';
 import 'package:logging/logging.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -52,14 +54,18 @@ class StorageRepository {
     return file;
   }
 
-  // TODO(agg23): Unify these methods
   Future<File?> getMotionFileForAsset(LocalAsset asset) async {
     File? file;
     final log = Logger('StorageRepository');
 
     try {
-      final entity = await AssetEntity.fromId(asset.id);
-      file = await entity?.originFileWithSubtype;
+      final entity = await getAssetEntityForAsset(asset);
+      if (entity == null) {
+        return null;
+      }
+      file = CurrentPlatform.isOhos
+          ? await loadOhosMotionFile(entity)
+          : await entity.originFileWithSubtype;
       if (file == null) {
         log.warning(
           "Cannot get motion file for asset ${asset.id}, name: ${asset.name}, created on: ${asset.createdAt}",
@@ -146,6 +152,54 @@ class StorageRepository {
     } catch (error, stackTrace) {
       log.warning("Error loading motion file from cloud for asset $assetId", error, stackTrace);
       return null;
+    }
+  }
+
+  Future<File?> loadOhosMotionFile(AssetEntity entity, {Future<void>? abortTrigger}) async {
+    if (!entity.isLivePhoto) {
+      return null;
+    }
+    final token = PMCancelToken();
+    final result = Completer<File?>();
+    void cancel() {
+      if (result.isCompleted) {
+        return;
+      }
+      result.complete(null);
+      // Do not let an unresponsive platform channel block the upload worker.
+      unawaited(
+        token.cancelRequest().catchError((Object error) {
+          log.warning('Failed to cancel motion extraction for ${entity.id}', error);
+        }),
+      );
+    }
+
+    final abort = abortTrigger?.asStream().listen((_) => cancel());
+    try {
+      final request = entity.loadFile(withSubtype: true, cancelToken: token);
+      unawaited(
+        request.then<void>(
+          (file) {
+            if (!result.isCompleted) {
+              result.complete(file);
+            } else if (file != null) {
+              unawaited(deleteOhosUploadCache(file));
+            }
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!result.isCompleted) {
+              result.completeError(error, stack);
+            }
+          },
+        ),
+      );
+      final file = await result.future;
+      if (file != null && !await file.exists()) {
+        throw FileSystemException('Motion video not found', file.path);
+      }
+      return file;
+    } finally {
+      unawaited(abort?.cancel());
     }
   }
 

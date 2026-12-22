@@ -18,8 +18,6 @@ final downloadServiceProvider = Provider(
 );
 
 class DownloadService {
-  static const _ohosVideoTranscoderChannel = MethodChannel('immich/ohos_video_transcoder');
-
   final DownloadRepository _downloadRepository;
   final FileMediaRepository _fileMediaRepository;
   final Logger _log = Logger("DownloadService");
@@ -143,60 +141,21 @@ class DownloadService {
     final title = p.basenameWithoutExtension(imageRecord.task.filename);
     final imageFilePath = await imageRecord.task.filePath();
     final videoFilePath = await videoRecord.task.filePath();
-    var actualVideoPath = videoFilePath;
-    File? convertedVideoFile;
-    var canSaveLivePhoto = true;
 
-    if (Platform.isOhos && p.extension(videoFilePath).toLowerCase() == '.mov') {
-      final outputPath = p.setExtension(videoFilePath, '.mp4');
-      try {
-        final path = await _ohosVideoTranscoderChannel.invokeMethod<String>('transcodeMovToMp4', {
-          'inputPath': videoFilePath,
-          'outputPath': outputPath,
-        });
-        if (path == null || path.isEmpty) {
-          canSaveLivePhoto = false;
-          _log.severe(
-            "OHOS AVTranscoder returned empty path: "
-            "${await _fileDebugInfo('input', videoFilePath)}, "
-            "${await _fileDebugInfo('output', outputPath)}",
-          );
-        } else {
-          actualVideoPath = path;
-          convertedVideoFile = File(path);
-          _log.fine("Converted live photo video with OHOS AVTranscoder: $path");
-        }
-      } catch (error, stack) {
-        canSaveLivePhoto = false;
-        _log.severe(
-          "OHOS AVTranscoder failed: "
-          "${await _fileDebugInfo('input', videoFilePath)}, "
-          "${await _fileDebugInfo('output', outputPath)}",
-          error,
-          stack,
-        );
-        final outputFile = File(outputPath);
-        if (await outputFile.exists()) {
-          await outputFile.delete();
-        }
-      }
-    }
-
+    // On OHOS the video is downloaded as ".mp4" whatever its real container is: the gallery takes
+    // a moving photo video by that name and the system player goes by content, so a QuickTime
+    // file is saved as downloaded. The unregistered remux plugin (plugins/VideoTranscoder) can
+    // swap in a true MP4 header without re-encoding; enabling it means registering it in
+    // EntryAbility and passing its `convertToMp4` result here, falling back to this file on failure.
     try {
-      if (!canSaveLivePhoto) {
-        final result = await _fileMediaRepository.saveImageWithFile(imageFilePath, title: title);
-        return result != null;
-      }
-
       _log.info(
         "Saving live photo id=$livePhotosId title=$title; "
         "${await _fileDebugInfo('image', imageFilePath)}, "
-        "${await _fileDebugInfo('downloadedVideo', videoFilePath)}, "
-        "${await _fileDebugInfo('actualVideo', actualVideoPath)}",
+        "${await _fileDebugInfo('video', videoFilePath)}",
       );
       final result = await _fileMediaRepository.saveLivePhoto(
         image: File(imageFilePath),
-        video: File(actualVideoPath),
+        video: File(videoFilePath),
         title: title,
       );
 
@@ -221,10 +180,6 @@ class DownloadService {
       final videoFile = File(videoFilePath);
       if (await videoFile.exists()) {
         await videoFile.delete();
-      }
-
-      if (convertedVideoFile != null && convertedVideoFile.path != videoFilePath && await convertedVideoFile.exists()) {
-        await convertedVideoFile.delete();
       }
 
       await _downloadRepository.deleteRecordsWithIds([imageRecord.task.taskId, videoRecord.task.taskId]);

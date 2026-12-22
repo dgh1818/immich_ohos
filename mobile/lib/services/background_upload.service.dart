@@ -145,7 +145,7 @@ class BackgroundUploadService {
     for (var index = 0; index < tasks.length; index++) {
       if (index >= queued.length || !queued[index]) {
         final task = tasks[index];
-        if (Platform.isOhos && task.group == kBackupLivePhotoGroup) {
+        if (Platform.operatingSystem == 'ohos' && task.group == kBackupLivePhotoGroup) {
           final path = await task.filePath();
           final active = await getActiveTasks(task.group);
           if (path.isNotEmpty &&
@@ -166,18 +166,78 @@ class BackgroundUploadService {
     return _uploadRepository.getActiveTasks(group);
   }
 
+  Future<bool> externalVideoMatchingEnabled() => _backupRepository.externalVideoMatchingEnabled();
+
+  Future<bool> externalPhotoMatchingEnabled() => _backupRepository.externalPhotoMatchingEnabled();
+
+  /// Before a new sync completes, no cached list can safely classify queued
+  /// videos. Defer them and reconsider after the sync; never touch originals.
+  Future<void> cancelQueuedVideoTasks() async {
+    final tasks = await getActiveTasks(kBackupGroup);
+    final ids = await _backupRepository.mediaOrUnknownIds(tasks.map((task) => task.taskId));
+    await _cancelExternalTaskIds(ids);
+  }
+
+  Future<void> _cancelExternalTaskIds(Set<String> ids) async {
+    if (ids.isNotEmpty && !await _uploadRepository.cancelTasksWithIds(ids)) {
+      throw StateError('Could not cancel all external media upload tasks');
+    }
+  }
+
+  /// Existing video tasks may predate the setting or the latest remote sync.
+  /// Cancellation only affects downloader tasks, never the source media file.
+  Future<void> cancelWeakMatchedVideoTasks(String userId) async {
+    final matches = await _backupRepository.externalVideoMatches(userId);
+    if (matches.isEmpty) {
+      return;
+    }
+    final tasks = await getActiveTasks(kBackupGroup);
+    final ids = tasks.map((task) => task.taskId).where(matches.contains).toSet();
+    await _cancelExternalTaskIds(ids);
+  }
+
+  Future<void> cancelQueuedPhotoTasks() async {
+    final tasks = await getActiveTasks(kBackupGroup);
+    final ids = await _backupRepository.mediaOrUnknownIds(_singlePhotoTaskIds(tasks), photos: true);
+    await _cancelExternalTaskIds(ids);
+  }
+
+  Future<void> cancelWeakMatchedPhotoTasks(String userId) async {
+    final matches = await _backupRepository.externalPhotoBackupExclusions(userId);
+    if (matches.isNotEmpty) {
+      final tasks = await getActiveTasks(kBackupGroup);
+      await _cancelExternalTaskIds(_singlePhotoTaskIds(tasks).where(matches.contains).toSet());
+    }
+  }
+
+  Iterable<String> _singlePhotoTaskIds(Iterable<Task> tasks) sync* {
+    for (final task in tasks) {
+      try {
+        if (task.metaData.isNotEmpty && !UploadTaskMetadata.fromJson(task.metaData).isLivePhotos) {
+          yield task.taskId;
+        }
+      } catch (_) {
+        // An unknown task may already be uploading the video half of a Live Photo.
+      }
+    }
+  }
+
   /// Start background upload using iOS URLSession
   ///
   /// Finds backup candidates, builds upload tasks, and enqueues them
   /// for background processing.
-  Future<void> uploadBackupCandidates(String userId) async {
-    if (!Platform.isOhos ||
-        ((await getActiveTasks(kBackupGroup)).isEmpty && (await getActiveTasks(kBackupLivePhotoGroup)).isEmpty)) {
+  Future<void> uploadBackupCandidates(String userId, {bool remoteSyncComplete = false}) async {
+    // OHOS shares the plugin cache with foreground uploads. Only delete files owned by each task.
+    if (Platform.operatingSystem != 'ohos') {
       await _storageRepository.clearCache();
     }
     shouldAbortQueuingTasks = false;
 
-    final candidates = await _backupRepository.getCandidates(userId);
+    final candidates = await _backupRepository.getCandidates(
+      userId,
+      applyExternalMatching: true,
+      remoteSyncComplete: remoteSyncComplete,
+    );
     if (candidates.isEmpty) {
       _logger.info("No new backup candidates found, finishing background upload");
       return;
@@ -206,6 +266,28 @@ class BackgroundUploadService {
       rethrow;
     }
 
+    // A sync or settings change may have happened while file handles were
+    // prepared. Recheck before handing these tasks to the native queue.
+    final matchVideos = await _backupRepository.externalVideoMatchingEnabled();
+    final matchPhotos = await _backupRepository.externalPhotoMatchingEnabled();
+    if (matchVideos || matchPhotos) {
+      final suppressed = <String>{
+        if (matchVideos)
+          ...(remoteSyncComplete
+              ? await _backupRepository.externalVideoMatches(userId)
+              : batch.where((asset) => asset.isVideo).map((asset) => asset.id)),
+        if (matchPhotos)
+          ...(remoteSyncComplete
+              ? await _backupRepository.externalPhotoBackupExclusions(userId)
+              : batch.where((asset) => asset.isImage).map((asset) => asset.id)),
+      };
+      final removed = tasks.where((task) => suppressed.contains(task.taskId)).toList();
+      tasks.removeWhere((task) => suppressed.contains(task.taskId));
+      for (final task in removed) {
+        await _deleteUploadCopies(task);
+      }
+    }
+
     if (tasks.isNotEmpty && !shouldAbortQueuingTasks) {
       _logger.info("Enqueuing ${tasks.length} background upload tasks");
       await enqueueTasks(tasks);
@@ -222,7 +304,7 @@ class BackgroundUploadService {
   Future<int> cancel() async {
     shouldAbortQueuingTasks = true;
 
-    if (!Platform.isOhos) {
+    if (Platform.operatingSystem != 'ohos') {
       await _storageRepository.clearCache();
     }
     await _uploadRepository.reset(kBackupGroup);
@@ -232,9 +314,6 @@ class BackgroundUploadService {
 
     final activeTasks = await _uploadRepository.getActiveTasks(kBackupGroup);
     final activeLivePhotoTasks = await _uploadRepository.getActiveTasks(kBackupLivePhotoGroup);
-    if (Platform.isOhos && activeTasks.isEmpty && activeLivePhotoTasks.isEmpty) {
-      await _storageRepository.clearCache();
-    }
     return activeTasks.length + activeLivePhotoTasks.length;
   }
 
@@ -245,16 +324,17 @@ class BackgroundUploadService {
 
   Future<void> _handleTaskStatusUpdate(TaskStatusUpdate update) async {
     if (update.status.isFinalState) {
-      if (Platform.isOhos && (update.status != TaskStatus.complete || update.task.group == kBackupLivePhotoGroup)) {
+      if (Platform.operatingSystem == 'ohos' &&
+          (update.status != TaskStatus.complete || update.task.group == kBackupLivePhotoGroup)) {
         unawaited(_deleteUploadCopies(update.task));
       } else {
         unawaited(deleteOhosLivePhotoTaskSidecar(update.task));
+        unawaited(_deleteUploadFileIfNeeded(update.task));
       }
     }
     switch (update.status) {
       case TaskStatus.complete:
         unawaited(_handleLivePhoto(update));
-        unawaited(_deleteUploadFileIfNeeded(update));
         unawaited(_stackEditedAsset(update));
 
         if (CurrentPlatform.isIOS) {
@@ -267,7 +347,6 @@ class BackgroundUploadService {
         }
         break;
       case TaskStatus.failed:
-        unawaited(_deleteUploadFileIfNeeded(update));
         if (CurrentPlatform.isIOS) {
           try {
             final path = await update.task.filePath();
@@ -283,28 +362,15 @@ class BackgroundUploadService {
     }
   }
 
-  Future<void> _deleteUploadFileIfNeeded(TaskStatusUpdate update) async {
-    if (!Platform.isOhos) {
+  Future<void> _deleteUploadFileIfNeeded(Task task) async {
+    if (Platform.operatingSystem != 'ohos') {
       return;
     }
 
     try {
-      final task = update.task;
       final path = ohosLivePhotoTaskMediaPath(task) ?? await task.filePath();
-      if (path.isEmpty) {
-        return;
-      }
-
-      final normalizedPath = path.replaceAll('\\', '/');
-      if (!normalizedPath.contains('/cache/photo_manager/')) {
-        // Only clean plugin-created cache files. Backup tasks on OHOS now prefer direct media
-        // paths, and deleting the task file here would delete the original asset.
-        return;
-      }
-
-      final file = File(path);
-      if (await file.exists()) {
-        await file.delete();
+      if (path.isNotEmpty) {
+        await deleteOhosUploadCache(File(path));
       }
     } catch (e) {
       _logger.severe('Error deleting upload file path: $e');
@@ -313,8 +379,11 @@ class BackgroundUploadService {
 
   Future<void> _deleteUploadCopies(Task task) async {
     await deleteOhosLivePhotoTaskSidecar(task);
-    if (Platform.isOhos) {
-      await deleteQueuedEmbeddedLivePhoto(await task.filePath());
+    if (Platform.operatingSystem == 'ohos') {
+      await _deleteUploadFileIfNeeded(task);
+      if (task is! MultiUploadTask) {
+        await deleteQueuedEmbeddedLivePhoto(await task.filePath());
+      }
     }
   }
 
@@ -332,8 +401,11 @@ class BackgroundUploadService {
         return;
       }
 
-      if (Platform.isOhos) {
-        embeddedPhoto = await queuedEmbeddedLivePhoto(await update.task.filePath());
+      if (Platform.operatingSystem == 'ohos') {
+        // Only tasks queued before direct uploads can own an embedded photo.
+        if (update.task is! MultiUploadTask) {
+          embeddedPhoto = await queuedEmbeddedLivePhoto(await update.task.filePath());
+        }
         if (shouldAbortQueuingTasks) {
           return;
         }
@@ -359,7 +431,7 @@ class BackgroundUploadService {
         return;
       }
 
-      if (Platform.isOhos && shouldAbortQueuingTasks) {
+      if (Platform.operatingSystem == 'ohos' && shouldAbortQueuingTasks) {
         await _deleteUploadCopies(uploadTask);
         return;
       }
@@ -391,7 +463,9 @@ class BackgroundUploadService {
 
       final response = jsonDecode(update.responseBody!) as Map<String, dynamic>;
       final remoteId = response['id'] as String;
-      if (Platform.isOhos && metadata.livePhotoVideoId.isNotEmpty && response['status'] == 'duplicate') {
+      if (Platform.operatingSystem == 'ohos' &&
+          metadata.livePhotoVideoId.isNotEmpty &&
+          response['status'] == 'duplicate') {
         if (shouldAbortQueuingTasks) {
           return;
         }
@@ -460,57 +534,27 @@ class BackgroundUploadService {
 
     final requiresWiFi = _shouldRequireWiFi(asset);
 
-    OhosLivePhotoUpload? embedded;
-    try {
-      if (Platform.isOhos && entity.isLivePhoto) {
-        embedded = await OhosLivePhotoUpload.prepare(entity.originFile, file, queued: true);
-        if (embedded != null && asset.checksum != null && embedded.sourceChecksum != asset.checksum) {
-          embedded.dispose();
-          embedded = null;
-        }
-        if (embedded != null) {
-          await _backupRepository.rememberOhosLivePhotoUpload(
-            asset.id,
-            embedded.sourceChecksum,
-            embedded.photoChecksum,
-          );
-          final remoteId = await _backupRepository.findUploadedOhosLivePhoto(
-            Store.get(StoreKey.currentUser).id,
-            embedded.sourceChecksum,
-            embedded.photoChecksum,
-          );
-          if (remoteId != null) {
-            embedded.dispose();
-            return null;
-          }
-        }
-      }
-      return await buildUploadTask(
-        embedded?.video ?? file,
-        uploadChecksum: embedded?.videoChecksum,
-        livePhotoContentIdentifier: Platform.isOhos && entity.isLivePhoto && embedded == null
-            ? ohosLivePhotoContentIdentifier(asset.id)
-            : null,
-        createdAt: asset.createdAt,
-        modifiedAt: asset.updatedAt,
-        originalFileName: originalFileName,
-        taskId: asset.id,
-        metadata: metadata,
-        group: group,
-        priority: priority,
-        isFavorite: asset.isFavorite,
-        requiresWiFi: requiresWiFi,
-        // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
-        fields: entity.isLivePhoto ? {'visibility': api.AssetVisibility.hidden.toString()} : null,
-        cloudId: entity.isLivePhoto ? null : asset.cloudId,
-        adjustmentTime: entity.isLivePhoto ? null : asset.adjustmentTime?.toIso8601String(),
-        latitude: entity.isLivePhoto ? null : asset.latitude?.toString(),
-        longitude: entity.isLivePhoto ? null : asset.longitude?.toString(),
-      );
-    } catch (_) {
-      embedded?.dispose();
-      rethrow;
-    }
+    return buildUploadTask(
+      file,
+      livePhotoContentIdentifier: CurrentPlatform.isOhos && entity.isLivePhoto
+          ? ohosLivePhotoContentIdentifier(asset.id)
+          : null,
+      createdAt: asset.createdAt,
+      modifiedAt: asset.updatedAt,
+      originalFileName: originalFileName,
+      taskId: asset.id,
+      metadata: metadata,
+      group: group,
+      priority: priority,
+      isFavorite: asset.isFavorite,
+      requiresWiFi: requiresWiFi,
+      // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
+      fields: entity.isLivePhoto ? {'visibility': api.AssetVisibility.hidden.toString()} : null,
+      cloudId: entity.isLivePhoto ? null : asset.cloudId,
+      adjustmentTime: entity.isLivePhoto ? null : asset.adjustmentTime?.toIso8601String(),
+      latitude: entity.isLivePhoto ? null : asset.latitude?.toString(),
+      longitude: entity.isLivePhoto ? null : asset.longitude?.toString(),
+    );
   }
 
   @visibleForTesting
@@ -612,7 +656,7 @@ class BackgroundUploadService {
       'isFavorite': isFavorite?.toString() ?? 'false',
       'duration': '0',
       ...?fields,
-      if ((CurrentPlatform.isIOS || Platform.isOhos) && cloudId != null)
+      if ((CurrentPlatform.isIOS || Platform.operatingSystem == 'ohos') && cloudId != null)
         'metadata': jsonEncode([
           RemoteAssetMetadataItem(
             key: RemoteAssetMetadataKey.mobileApp,
@@ -649,7 +693,7 @@ class BackgroundUploadService {
   }
 
   Map<String, String> _buildUploadHeaders(String url) {
-    if (Platform.isOhos) {
+    if (Platform.operatingSystem == 'ohos') {
       return ApiService.getAuthenticatedRequestHeaders(url);
     }
 

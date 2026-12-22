@@ -14,6 +14,7 @@ class RemoteAsset extends BaseAsset {
   final String? livePhotoVideoId;
   final DateTime? uploadedAt;
   final DateTime? deletedAt;
+  final bool isWeaklyMatched;
 
   const RemoteAsset({
     required this.id,
@@ -35,6 +36,7 @@ class RemoteAsset extends BaseAsset {
     this.stackId,
     required super.isEdited,
     this.deletedAt,
+    this.isWeaklyMatched = false,
   }) : localAssetId = localId;
 
   @override
@@ -154,6 +156,7 @@ class RemoteAsset extends BaseAsset {
     String? stackId,
     bool? isEdited,
     DateTime? deletedAt,
+    bool? isWeaklyMatched,
   }) {
     return RemoteAsset(
       id: id ?? this.id,
@@ -175,6 +178,7 @@ class RemoteAsset extends BaseAsset {
       stackId: stackId ?? this.stackId,
       isEdited: isEdited ?? this.isEdited,
       deletedAt: deletedAt ?? this.deletedAt,
+      isWeaklyMatched: isWeaklyMatched ?? this.isWeaklyMatched,
     );
   }
 }
@@ -193,6 +197,7 @@ class RemoteAssetExif extends RemoteAsset {
     required super.updatedAt,
     super.uploadedAt,
     super.deletedAt,
+    super.isWeaklyMatched,
     super.width,
     super.height,
     super.durationMs,
@@ -240,6 +245,7 @@ class RemoteAssetExif extends RemoteAsset {
     String? livePhotoVideoId,
     String? stackId,
     bool? isEdited,
+    bool? isWeaklyMatched,
     ExifInfo? exifInfo,
   }) {
     return RemoteAssetExif(
@@ -262,6 +268,7 @@ class RemoteAssetExif extends RemoteAsset {
       livePhotoVideoId: livePhotoVideoId ?? this.livePhotoVideoId,
       stackId: stackId ?? this.stackId,
       isEdited: isEdited ?? this.isEdited,
+      isWeaklyMatched: isWeaklyMatched ?? this.isWeaklyMatched,
       exifInfo: exifInfo ?? this.exifInfo, // Use the new parameter
     );
   }

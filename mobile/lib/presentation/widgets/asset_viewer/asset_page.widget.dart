@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/gestures.dart' show Drag, kTouchSlop;
@@ -28,6 +27,7 @@ import 'package:immich_mobile/providers/infrastructure/setting.provider.dart' as
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/view_intent/view_intent_file_path.provider.dart';
+import 'package:immich_mobile/utils/viewer_hdr.dart';
 import 'package:immich_mobile/widgets/common/immich_loading_indicator.dart';
 import 'package:immich_mobile/widgets/photo_view/photo_view.dart';
 
@@ -401,9 +401,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
       localFilePath: localFilePath,
       remoteThumbnailSize: remoteThumbnailSize,
       dynamicRangePolicy: asset.isImage
-          ? (aiHdrEnabled
-                ? ui.ImageDynamicRangePolicy.aiHdrAuto
-                : (imageHdrEnabled ? ui.ImageDynamicRangePolicy.preserve : null))
+          ? ViewerHdr.imagePolicy(enabled: imageHdrEnabled, aiEnabled: aiHdrEnabled)
           : null,
     );
 

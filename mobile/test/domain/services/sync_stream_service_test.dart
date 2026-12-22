@@ -636,6 +636,21 @@ void main() {
   });
 
   group('SyncStreamService - Sync Migration', () {
+    setUp(() {
+      when(
+        () => mockSyncApiRepo.streamChanges(
+          any(),
+          onReset: any(named: 'onReset'),
+          serverVersion: any(named: 'serverVersion'),
+          abortSignal: any(named: 'abortSignal'),
+        ),
+      ).thenAnswer((invocation) async {
+        final callback =
+            invocation.positionalArguments.first as Future<void> Function(List<SyncEvent>, Function(), Function());
+        await callback([SyncEvent(type: SyncEntityType.syncCompleteV1, data: const {}, ack: 'complete')], () {}, () {});
+      });
+    });
+
     test('ensure that asset payload migrations run', () async {
       await Store.put(StoreKey.syncMigrationStatus, "[]");
       when(() => mockServerApi.getServerVersion()).thenAnswer(
@@ -677,5 +692,25 @@ void main() {
 
       verifyNever(() => mockSyncMigrationRepo.v20260128CopyExifWidthHeightToAsset());
     });
+  });
+
+  test('a stream without its completion checkpoint does not count as a successful sync', () async {
+    expect(await sut.sync(), isFalse);
+  });
+
+  test('a processed completion checkpoint marks the sync successful', () async {
+    when(
+      () => mockSyncApiRepo.streamChanges(
+        any(),
+        onReset: any(named: 'onReset'),
+        serverVersion: any(named: 'serverVersion'),
+        abortSignal: any(named: 'abortSignal'),
+      ),
+    ).thenAnswer((invocation) async {
+      final callback =
+          invocation.positionalArguments.first as Future<void> Function(List<SyncEvent>, Function(), Function());
+      await callback([SyncEvent(type: SyncEntityType.syncCompleteV1, data: const {}, ack: 'complete')], () {}, () {});
+    });
+    expect(await sut.sync(), isTrue);
   });
 }

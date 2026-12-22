@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
 import 'package:immich_mobile/providers/backup/asset_upload_progress.provider.dart';
@@ -51,10 +52,12 @@ class UploadAction extends AssetActionBuilder {
         ).whenComplete(() => isDialogOpen = false),
       );
 
-      await uploadAssets(context, ref, assets);
-
-      if (isDialogOpen && context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
+      try {
+        await uploadAssets(context, ref, assets);
+      } finally {
+        if (isDialogOpen && context.mounted) {
+          Navigator.of(context, rootNavigator: true).pop();
+        }
       }
     } catch (error, stack) {
       handleError(error, stack: stack, description: "Failed to upload the assets");
@@ -67,7 +70,7 @@ Future<void> uploadAssets(BuildContext context, WidgetRef ref, List<LocalAsset> 
   final progress = ref.read(assetUploadProgressProvider.notifier);
   final uploads = ref.read(foregroundUploadServiceProvider);
   final toastService = ref.read(toastServiceProvider);
-  final errorMessage = context.t.scaffold_body_error_occurred;
+  var errorMessage = context.t.scaffold_body_error_occurred;
 
   final cancelToken = Completer<void>();
   ref.read(manualUploadCancelTokenProvider.notifier).state = cancelToken;
@@ -88,7 +91,17 @@ Future<void> uploadAssets(BuildContext context, WidgetRef ref, List<LocalAsset> 
           uploaded.add(id);
           progress.remove(id);
         },
-        onError: (id, _) {
+        onStillUploaded: (id, message) {
+          progress.setProgress(id, 1.0);
+          failed.add(id);
+          if (assets.length == 1) {
+            errorMessage = message;
+          }
+        },
+        onError: (id, message) {
+          if (CurrentPlatform.isOhos && assets.length == 1) {
+            errorMessage = message;
+          }
           failed.add(id);
           progress.setError(id);
         },

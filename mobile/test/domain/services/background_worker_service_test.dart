@@ -80,7 +80,14 @@ void main() {
     when(() => mockBackgroundUploadService.taskStatusStream).thenAnswer((_) => const Stream.empty());
     when(() => mockBackgroundUploadService.taskProgressStream).thenAnswer((_) => const Stream.empty());
     when(() => mockBackgroundUploadService.getActiveTasks(kBackupGroup)).thenAnswer((_) async => []);
-    when(() => mockBackgroundUploadService.uploadBackupCandidates(any())).thenAnswer((_) async {});
+    when(() => mockBackgroundUploadService.externalVideoMatchingEnabled()).thenAnswer((_) async => false);
+    when(() => mockBackgroundUploadService.externalPhotoMatchingEnabled()).thenAnswer((_) async => false);
+    when(
+      () => mockBackgroundUploadService.uploadBackupCandidates(
+        any(),
+        remoteSyncComplete: any(named: 'remoteSyncComplete'),
+      ),
+    ).thenAnswer((_) async {});
     when(() => mockBackgroundUploadService.resume()).thenAnswer((_) async {});
     albumSteps = 0;
     when(
@@ -223,10 +230,17 @@ void main() {
       local.complete();
       await pumpEventQueue();
       verify(() => mockHashService.hashAssets()).called(1);
-      verifyNever(() => mockBackgroundUploadService.uploadBackupCandidates(any()));
+      verifyNever(
+        () => mockBackgroundUploadService.uploadBackupCandidates(
+          any(),
+          remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        ),
+      );
       hash.complete();
       await pumpEventQueue();
-      verify(() => mockBackgroundUploadService.uploadBackupCandidates(UserStub.admin.id)).called(1);
+      verify(
+        () => mockBackgroundUploadService.uploadBackupCandidates(UserStub.admin.id, remoteSyncComplete: true),
+      ).called(1);
       await untilCalled(() => mockBackgroundUploadService.hasPendingLivePhotos);
       expect(finished, isFalse);
       tasks.add(UploadTask(url: 'https://example.invalid', filename: 'still.jpg', group: kBackupLivePhotoGroup));
@@ -245,11 +259,18 @@ void main() {
 
       final upload = sut.onIosUpload(true, 20);
       await pumpEventQueue();
-      verifyNever(() => mockBackgroundUploadService.uploadBackupCandidates(any()));
+      verifyNever(
+        () => mockBackgroundUploadService.uploadBackupCandidates(
+          any(),
+          remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        ),
+      );
 
       remoteSync.complete(true);
       await upload;
-      verify(() => mockBackgroundUploadService.uploadBackupCandidates(UserStub.admin.id)).called(1);
+      verify(
+        () => mockBackgroundUploadService.uploadBackupCandidates(UserStub.admin.id, remoteSyncComplete: true),
+      ).called(1);
     });
 
     test('does not list a new batch when the remote sync fails', () async {
@@ -257,7 +278,12 @@ void main() {
 
       await sut.onIosUpload(true, 20);
 
-      verifyNever(() => mockBackgroundUploadService.uploadBackupCandidates(any()));
+      verifyNever(
+        () => mockBackgroundUploadService.uploadBackupCandidates(
+          any(),
+          remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        ),
+      );
     });
 
     test('does not list a new batch when the run times out before the remote sync finished', () {
@@ -271,7 +297,12 @@ void main() {
         remoteSync.complete(true);
         async.flushMicrotasks();
 
-        verifyNever(() => mockBackgroundUploadService.uploadBackupCandidates(any()));
+        verifyNever(
+          () => mockBackgroundUploadService.uploadBackupCandidates(
+            any(),
+            remoteSyncComplete: any(named: 'remoteSyncComplete'),
+          ),
+        );
       });
     });
 

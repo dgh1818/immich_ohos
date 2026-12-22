@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/services/ohos_live_photo_metadata.dart';
 import 'package:logging/logging.dart';
 import 'package:ohos_http/ohos_http.dart';
@@ -65,7 +66,7 @@ void addOhosLivePhotoSidecarPart(OhosMultipartRequest request, File? sidecar, St
 }
 
 Future<UploadTask> withOhosLivePhotoSidecar(UploadTask task, String mediaPath, String? contentIdentifier) async {
-  if (!Platform.isOhos || contentIdentifier == null) {
+  if (contentIdentifier == null || !CurrentPlatform.isOhos) {
     return task;
   }
 
@@ -93,7 +94,7 @@ Future<UploadTask> withOhosLivePhotoSidecar(UploadTask task, String mediaPath, S
 }
 
 String? _taskFilePath(Task task, String field) {
-  if (!Platform.isOhos || task is! MultiUploadTask) {
+  if (!CurrentPlatform.isOhos || task is! MultiUploadTask) {
     return null;
   }
   final index = task.fileFields.indexOf(field);

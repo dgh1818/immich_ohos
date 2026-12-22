@@ -116,6 +116,7 @@ class LocalAlbumRepository extends DatabaseAccessor<Drift> with $LocalAlbumRepos
     LocalAlbum localAlbum, {
     Iterable<LocalAsset> toUpsert = const [],
     Iterable<String> toDelete = const [],
+    bool selectionOnly = false,
   }) {
     final companion = LocalAlbumEntityCompanion.insert(
       id: localAlbum.id,
@@ -126,7 +127,14 @@ class LocalAlbumRepository extends DatabaseAccessor<Drift> with $LocalAlbumRepos
     );
 
     return _db.transaction(() async {
-      await _db.localAlbumEntity.insertOne(companion, onConflict: DoUpdate((_) => companion));
+      await _db.localAlbumEntity.insertOne(
+        companion,
+        onConflict: DoUpdate(
+          (_) => selectionOnly
+              ? LocalAlbumEntityCompanion(backupSelection: companion.backupSelection)
+              : companion.copyWith(backupSelection: const Value.absent()),
+        ),
+      );
       if (toUpsert.isNotEmpty) {
         await _upsertAssets(toUpsert);
         await _db.localAlbumAssetEntity.insertAll(
@@ -418,8 +426,11 @@ class LocalAlbumRepository extends DatabaseAccessor<Drift> with $LocalAlbumRepos
           orientation: Value(asset.orientation),
           isFavorite: Value(asset.isFavorite),
           playbackStyle: Value(asset.playbackStyle),
+          groupDate: Value(timelineGroupDate(asset.createdAt.toLocal())),
         );
         final updateCompanion = LocalAssetEntityCompanion(
+          // OHOS full sync bypasses processDelta's reset for changed files.
+          unsupported: const Value(false),
           name: Value(asset.name),
           type: Value(asset.type),
           createdAt: Value(asset.createdAt),
@@ -430,6 +441,7 @@ class LocalAlbumRepository extends DatabaseAccessor<Drift> with $LocalAlbumRepos
           orientation: Value(asset.orientation),
           isFavorite: Value(asset.isFavorite),
           playbackStyle: Value(asset.playbackStyle),
+          groupDate: Value(timelineGroupDate(asset.createdAt.toLocal())),
         );
         batch.insert<$LocalAssetEntityTable, LocalAssetEntityData>(
           _db.localAssetEntity,

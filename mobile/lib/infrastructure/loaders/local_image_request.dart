@@ -29,6 +29,7 @@ class LocalImageRequest extends ImageRequest {
       height: height,
       isVideo: assetType == AssetType.video,
       preferEncoded: false,
+      allowHdr: dynamicRangePolicy != null,
     );
     if (info == null) {
       return null;
@@ -57,6 +58,7 @@ class LocalImageRequest extends ImageRequest {
       height: height,
       isVideo: assetType == AssetType.video,
       preferEncoded: true,
+      allowHdr: dynamicRangePolicy != null,
     );
     final result = await _codecFromResponse(info);
     return result == null ? null : _DescriptorBackedCodec(result.$1, result.$2);

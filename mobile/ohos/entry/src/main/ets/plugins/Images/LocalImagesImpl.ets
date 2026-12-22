@@ -86,12 +86,13 @@ export class LocalImagesImpl extends LocalImageApiOhos {
     height: number,
     isVideo: boolean,
     preferEncoded: boolean,
+    allowHdr: boolean,
     result: Result<Map<string, Object>>,
   ) {
     const sendableContext = sendableContextManager.convertFromContext(LocalImagesImpl.ctx!);
     const task: taskpool.Task = preferEncoded
       ? new taskpool.Task(readEncodedLocalAssetTask, assetId)
-      : new taskpool.Task(decodeLocalImageTask, assetId, width, height, isVideo, sendableContext);
+      : new taskpool.Task(decodeLocalImageTask, assetId, width, height, isVideo, allowHdr, sendableContext);
     const state: LocalRequestState = { task, cancelled: false };
     this.requestMap.set(requestId, state);
 
@@ -148,6 +149,7 @@ export class LocalImagesImpl extends LocalImageApiOhos {
           resOut.set("rowBytes", res.rowBytes);
           resOut.set("isHdr", res.isHdr);
           resOut.set("is10Bit", res.is10Bit);
+          resOut.set("ohosPixelFormat", res.ohosPixelFormat);
           resOut.set("colorSpace", res.colorSpace);
           resOut.set("pointer", res.pointer);
           result.success(resOut);

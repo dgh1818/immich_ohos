@@ -56,6 +56,7 @@ class LocalImageApiOhos {
     required int height,
     required bool isVideo,
     required bool preferEncoded,
+    required bool allowHdr,
   }) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.immich_mobile.LocalImageApiOhos.requestImage$pigeonVar_messageChannelSuffix';
@@ -71,6 +72,7 @@ class LocalImageApiOhos {
       height,
       isVideo,
       preferEncoded,
+      allowHdr,
     ]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     if (pigeonVar_replyList == null) {

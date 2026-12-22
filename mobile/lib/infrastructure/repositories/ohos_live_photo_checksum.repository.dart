@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 
 Future<void> createOhosLivePhotoChecksumTable(GeneratedDatabase db) async {
-  if (!Platform.isOhos) {
+  if (Platform.operatingSystem != 'ohos') {
     return;
   }
   await db.customStatement('''
@@ -34,18 +34,19 @@ Future<void> saveOhosLivePhotoChecksum(
   );
 }
 
-String ohosLivePhotoChecksumMatch(String local, String remote) {
+String ohosLivePhotoChecksumMatch(String local, String remote, {bool? isOhos}) {
   final exact = '$local.checksum = $remote.checksum';
-  if (!Platform.isOhos) {
+  if (!(isOhos ?? Platform.operatingSystem == 'ohos')) {
     return exact;
   }
+  // The primary key yields at most one legacy checksum. Probe the remote checksum
+  // index for both values instead of running a correlated lookup per remote row.
   return '''
-    ($exact OR EXISTS (
-      SELECT 1 FROM ohos_live_photo_checksum cid
+    (($local.playback_style != 4 OR $remote.live_photo_video_id IS NOT NULL) AND
+    $remote.checksum IN ($local.checksum, (
+      SELECT cid.upload_checksum FROM ohos_live_photo_checksum cid
       WHERE cid.asset_id = $local.id
         AND cid.original_checksum = $local.checksum
-        AND cid.upload_checksum = $remote.checksum
-        AND $remote.live_photo_video_id IS NOT NULL
-    ))
+    )))
   ''';
 }

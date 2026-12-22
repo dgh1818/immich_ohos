@@ -56,6 +56,10 @@ class UploadRepository {
     return FileDownloader().reset(group: group);
   }
 
+  Future<bool> cancelTasksWithIds(Iterable<String> ids) {
+    return FileDownloader().cancelTasksWithIds(ids);
+  }
+
   /// Get a list of tasks that are ENQUEUED or RUNNING
   Future<List<Task>> getActiveTasks(String group) {
     return FileDownloader().allTasks(group: group);

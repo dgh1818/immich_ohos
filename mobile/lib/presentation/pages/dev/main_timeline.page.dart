@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_svg/svg.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/presentation/widgets/feature_message/feature_message_dialog.widget.dart';
 import 'package:immich_mobile/presentation/widgets/memory/memory_lane.widget.dart';
@@ -11,7 +13,6 @@ import 'package:immich_mobile/providers/feature_message.provider.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/widgets/common/immich_sliver_app_bar.dart';
 import 'package:immich_mobile/widgets/settings/ohos_live_photo_hint.dart';
-import 'package:flutter_svg/svg.dart';
 import 'package:image_picker/image_picker.dart';
 
 @RoutePage()
@@ -51,7 +52,22 @@ class _MainTimelinePageState extends ConsumerState<MainTimelinePage> {
     const uploadIconSize = 30.0;
 
     Future<void> pickUploadImage() async {
-      final List<XFile> medias = await ImagePicker().pickMultipleMedia();
+      final List<File> medias;
+      if (Platform.operatingSystem == 'ohos') {
+        try {
+          final uris = await const MethodChannel(
+            'immich/foregroundChannel',
+          ).invokeListMethod<String>('pickUploadAssets');
+          medias = (uris ?? const <String>[]).map(File.new).toList();
+        } on PlatformException catch (error) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('选择照片失败: ${error.message}')));
+          }
+          return;
+        }
+      } else {
+        medias = (await ImagePicker().pickMultipleMedia()).map((media) => File(media.path)).toList();
+      }
       if (medias.isEmpty) {
         return;
       }
@@ -61,9 +77,8 @@ class _MainTimelinePageState extends ConsumerState<MainTimelinePage> {
       int errorCount = 0;
 
       await uploadService.uploadShareIntent(
-        medias.map((media) => File(media.path)).toList(),
-        mergeOhosLivePhotos: true,
-        onSuccess: (_, __) => successCount++,
+        medias,
+        onSuccess: (_, _) => successCount++,
         onError: (_, error) {
           errorCount++;
           debugPrint('上传失败: $error');

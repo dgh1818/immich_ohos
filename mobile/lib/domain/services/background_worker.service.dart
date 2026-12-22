@@ -187,7 +187,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       final initSteps = <Future<void>>[
         _runStage('loadTranslations', loadTranslations),
         _runStage('workerManagerPatch.init', () => workerManagerPatch.init(dynamicSpawning: true)),
-        // Initialize the file downloader.
+        // Initialize the file downloader
         _runStage(
           'FileDownloader.configure',
           () => FileDownloader().configure(
@@ -282,9 +282,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         localSync,
         remoteSync,
         hash,
-        _handleBackup(
-          remoteSync: ready.then((ok) => ok && !_cancellationToken.isCompleted).catchError((_) => false),
-        ),
+        _handleBackup(remoteSync: ready.then((ok) => ok && !_cancellationToken.isCompleted).catchError((_) => false)),
       ]);
       if (budget != null) {
         await all.timeout(
@@ -461,6 +459,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
           onError: (_, _) => failed += 1,
         ),
         useSequentialUpload: true,
+        remoteSyncComplete: true,
       );
       await albumSync;
       _logger.info("Background backup finished, $failed uploads failed");

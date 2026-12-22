@@ -13,6 +13,10 @@ const _kAdvancedTroubleshooting = false;
 const _kVersion = 2;
 
 void main() {
+  test('StoreKey IDs are unique across active and migrated settings', () {
+    expect(StoreKey.values.map((key) => key.id).toSet(), hasLength(StoreKey.values.length));
+  });
+
   late StoreService sut;
   late StoreRepository mockDriftStoreRepo;
   late StreamController<List<StoreDto<Object>>> controller;

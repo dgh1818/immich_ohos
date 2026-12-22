@@ -43,8 +43,6 @@ abstract class ImageRequest {
 
   void _onCancelled();
 
-  // OHOS remote currently hands off encoded bytes. Other native producers
-  // can also return decoded pixels, including JPEG XL on Android and iOS.
   Future<(ui.Codec, ui.ImageDescriptor)?> _codecFromResponse(Map<String, Object>? info, {ui.Size? decodeSize}) async {
     switch (info) {
       case {'pointer': final int pointer, 'length': final int length} when pointer != 0 && length > 0:
@@ -66,7 +64,8 @@ abstract class ImageRequest {
           width,
           height,
           rowBytes,
-          isHdr: (info['is10Bit'] as bool?) ?? info['isHdr'] == true,
+          is10Bit: info['is10Bit'] == true,
+          ohosPixelFormat: info['ohosPixelFormat'] as int?,
           ohosColorSpace: info['colorSpace'] as int?,
           dynamicRangePolicy: dynamicRangePolicy,
         );
@@ -189,7 +188,8 @@ abstract class ImageRequest {
     int width,
     int height,
     int rowBytes, {
-    bool isHdr = false,
+    bool is10Bit = false,
+    int? ohosPixelFormat,
     int? ohosColorSpace,
     ui.ImageDynamicRangePolicy? dynamicRangePolicy,
   }) async {
@@ -219,7 +219,13 @@ abstract class ImageRequest {
         width: width,
         height: height,
         rowBytes: rowBytes,
-        pixelFormat: isHdr ? ui.PixelFormat.rgba1010102 : ui.PixelFormat.rgba8888,
+        pixelFormat: switch (ohosPixelFormat) {
+          3 => ui.PixelFormat.rgba8888,
+          4 => ui.PixelFormat.bgra8888,
+          10 => ui.PixelFormat.rgba1010102,
+          null => is10Bit ? ui.PixelFormat.rgba1010102 : ui.PixelFormat.rgba8888,
+          _ => throw FormatException('Unsupported OHOS PixelMap format: $ohosPixelFormat'),
+        },
         ohosColorSpace: ohosColorSpace,
       );
     } finally {

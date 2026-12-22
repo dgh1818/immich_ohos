@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'package:immich_mobile/domain/models/store.model.dart';
-import 'package:immich_mobile/entities/store.entity.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,15 +26,17 @@ import 'package:logging/logging.dart';
 import 'package:openapi/api.dart';
 import 'package:path/path.dart' as p;
 import 'package:photo_manager/photo_manager.dart' show AssetEntity, PMProgressHandler;
+import 'package:photo_manager/photo_manager.dart' as pm show AssetType;
 
 /// Callbacks for upload progress and status updates
 class UploadCallbacks {
   final void Function(String id, String filename, int bytes, int totalBytes)? onProgress;
   final void Function(String localId, String remoteId)? onSuccess;
   final void Function(String id, String errorMessage)? onError;
+  final void Function(String id, String message)? onStillUploaded;
   final void Function(String id, double progress)? onICloudProgress;
 
-  const UploadCallbacks({this.onProgress, this.onSuccess, this.onError, this.onICloudProgress});
+  const UploadCallbacks({this.onProgress, this.onSuccess, this.onError, this.onStillUploaded, this.onICloudProgress});
 }
 
 final foregroundUploadServiceProvider = Provider((ref) {
@@ -80,6 +80,10 @@ class ForegroundUploadService {
     return _backupRepository.getAllCounts(userId);
   }
 
+  Future<({int matched, int processing})> getWeakMatchedCounts(String userId) {
+    return _backupRepository.getWeakMatchedCounts(userId);
+  }
+
   Future<List<LocalAsset>> getBackupCandidates(String userId, {bool onlyHashed = true}) {
     return _backupRepository.getCandidates(userId, onlyHashed: onlyHashed);
   }
@@ -90,8 +94,13 @@ class ForegroundUploadService {
     Completer<void> cancelToken, {
     UploadCallbacks callbacks = const UploadCallbacks(),
     bool useSequentialUpload = false,
+    bool remoteSyncComplete = false,
   }) async {
-    final candidates = await _backupRepository.getCandidates(userId);
+    final candidates = await _backupRepository.getCandidates(
+      userId,
+      applyExternalMatching: true,
+      remoteSyncComplete: remoteSyncComplete,
+    );
     if (candidates.isEmpty) {
       return;
     }
@@ -100,18 +109,36 @@ class ForegroundUploadService {
     final hasWifi = networkCapabilities.isUnmetered;
     _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
 
-    if (useSequentialUpload) {
-      await _uploadSequentially(items: candidates, cancelToken: cancelToken, hasWifi: hasWifi, callbacks: callbacks);
-    } else {
-      await _executeWithWorkerPool<LocalAsset>(
-        items: candidates,
-        cancelToken: cancelToken,
-        shouldSkip: (asset) {
-          final requireWifi = _shouldRequireWiFi(asset);
-          return requireWifi && !hasWifi;
-        },
-        processItem: (asset) => uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
-      );
+    final videoGuard = _ExternalMediaBackupGuard(_backupRepository, userId, remoteSyncComplete);
+    final photoGuard = _ExternalMediaBackupGuard(_backupRepository, userId, remoteSyncComplete, photo: true);
+    Future<void> uploadIfStillEligible(LocalAsset asset) async {
+      if (!await videoGuard.shouldSkip(asset) && !await photoGuard.shouldSkip(asset)) {
+        await uploadSingleAsset(asset, cancelToken, callbacks: callbacks, userId: userId);
+      }
+    }
+
+    try {
+      if (useSequentialUpload) {
+        await _uploadSequentially(
+          items: candidates,
+          cancelToken: cancelToken,
+          hasWifi: hasWifi,
+          upload: uploadIfStillEligible,
+        );
+      } else {
+        await _executeWithWorkerPool<LocalAsset>(
+          items: candidates,
+          cancelToken: cancelToken,
+          shouldSkip: (asset) {
+            final requireWifi = _shouldRequireWiFi(asset);
+            return requireWifi && !hasWifi;
+          },
+          processItem: uploadIfStillEligible,
+        );
+      }
+    } finally {
+      await videoGuard.dispose();
+      await photoGuard.dispose();
     }
   }
 
@@ -120,9 +147,12 @@ class ForegroundUploadService {
     required List<LocalAsset> items,
     required Completer<void> cancelToken,
     required bool hasWifi,
-    required UploadCallbacks callbacks,
+    required Future<void> Function(LocalAsset) upload,
   }) async {
-    await _storageRepository.clearCache();
+    // OHOS background tasks may still own extracted videos in the shared plugin cache.
+    if (!CurrentPlatform.isOhos) {
+      await _storageRepository.clearCache();
+    }
     shouldAbortUpload = false;
 
     for (final asset in items) {
@@ -136,7 +166,7 @@ class ForegroundUploadService {
         continue;
       }
 
-      await uploadSingleAsset(asset, cancelToken, callbacks: callbacks);
+      await upload(asset);
     }
   }
 
@@ -161,7 +191,6 @@ class ForegroundUploadService {
   Future<void> uploadShareIntent(
     List<File> files, {
     Completer<void>? cancelToken,
-    bool mergeOhosLivePhotos = false,
     void Function(String fileId, int bytes, int totalBytes)? onProgress,
     void Function(String fileId, String remoteAssetId)? onSuccess,
     void Function(String fileId, String errorMessage)? onError,
@@ -172,29 +201,50 @@ class ForegroundUploadService {
 
     final effectiveCancelToken = cancelToken ?? Completer<void>();
 
-    final items = Platform.isOhos && mergeOhosLivePhotos
-        ? _mergeOhosPickedLivePhotos(files)
-        : files.map(_ShareIntentUploadItem.file).toList();
-
-    await _executeWithWorkerPool<_ShareIntentUploadItem>(
-      items: items,
+    await _executeWithWorkerPool<File>(
+      items: files,
       cancelToken: effectiveCancelToken,
-      processItem: (item) async {
-        final livePhotoPair = item.livePhotoPair;
-        if (livePhotoPair != null) {
-          await _uploadShareIntentLivePhotoPair(
-            livePhotoPair,
-            cancelToken: effectiveCancelToken,
-            onProgress: onProgress,
-            onSuccess: onSuccess,
-            onError: onError,
+      processItem: (file) async {
+        final originalPath = file.path;
+        final fileId = p.hash(originalPath).toString();
+        if (CurrentPlatform.isOhos && originalPath.startsWith('file://media/')) {
+          AssetEntity? entity;
+          try {
+            entity = await AssetEntity.fromId(originalPath);
+          } catch (error) {
+            onError?.call(fileId, error.toString());
+            return;
+          }
+          if (entity == null) {
+            onError?.call(fileId, 'Cannot resolve gallery asset');
+            return;
+          }
+          final video = entity.type == pm.AssetType.video;
+          await uploadSingleAsset(
+            LocalAsset(
+              id: entity.id,
+              name: entity.title ?? _fileNameFromUriOrPath(originalPath),
+              type: video ? AssetType.video : AssetType.image,
+              createdAt: entity.createDateTime,
+              updatedAt: entity.modifiedDateTime,
+              durationMs: entity.duration * 1000,
+              isFavorite: entity.isFavorite,
+              playbackStyle: entity.isLivePhoto
+                  ? AssetPlaybackStyle.livePhoto
+                  : video
+                  ? AssetPlaybackStyle.video
+                  : AssetPlaybackStyle.image,
+              isEdited: false,
+            ),
+            effectiveCancelToken,
+            callbacks: UploadCallbacks(
+              onProgress: (_, _, bytes, total) => onProgress?.call(fileId, bytes, total),
+              onSuccess: (_, id) => onSuccess?.call(fileId, id),
+              onError: (_, error) => onError?.call(fileId, error),
+            ),
           );
           return;
         }
-
-        final file = item.file!;
-        final originalPath = file.path;
-        final fileId = p.hash(originalPath).toString();
         final resolvedFile = await _resolveShareIntentFile(file);
         if (resolvedFile == null) {
           onError?.call(fileId, "Unable to resolve shared file from URI");
@@ -224,87 +274,6 @@ class ForegroundUploadService {
     );
   }
 
-  Future<void> _uploadShareIntentLivePhotoPair(
-    _OhosPickedLivePhotoPair pair, {
-    required Completer<void> cancelToken,
-    void Function(String fileId, int bytes, int totalBytes)? onProgress,
-    void Function(String fileId, String remoteAssetId)? onSuccess,
-    void Function(String fileId, String errorMessage)? onError,
-  }) async {
-    final imageOriginalPath = pair.image.path;
-    final videoOriginalPath = pair.video.path;
-    final imageFileId = p.hash(imageOriginalPath).toString();
-    final videoFileId = p.hash(videoOriginalPath).toString();
-
-    final imageFile = await _resolveShareIntentFile(pair.image);
-    final videoFile = await _resolveShareIntentFile(pair.video);
-    if (imageFile == null || videoFile == null) {
-      onError?.call(imageFileId, "Unable to resolve live photo files from URI");
-      onError?.call(videoFileId, "Unable to resolve live photo files from URI");
-      return;
-    }
-
-    OhosLivePhotoUpload? embedded;
-    try {
-      embedded = await OhosLivePhotoUpload.prepare(imageFile, videoFile);
-      final imageStats = await imageFile.stat();
-      final imageName = _fileNameFromUriOrPath(imageOriginalPath);
-      final videoName = p.setExtension(imageName, p.extension(_fileNameFromUriOrPath(videoOriginalPath)));
-      final contentIdentifier = embedded == null ? ohosLivePhotoContentIdentifier(imageOriginalPath) : null;
-      final fields = {
-        'fileCreatedAt': imageStats.changed.toUtc().toIso8601String(),
-        'fileModifiedAt': imageStats.modified.toUtc().toIso8601String(),
-        'isFavorite': 'false',
-        'duration': '0',
-      };
-
-      final videoResult = await _uploadRepository.uploadFile(
-        file: embedded?.video ?? videoFile,
-        uploadChecksum: embedded?.videoChecksum,
-        livePhotoContentIdentifier: contentIdentifier,
-        originalFileName: videoName,
-        fields: fields,
-        cancelToken: cancelToken,
-        onProgress: (bytes, totalBytes) => onProgress?.call(videoFileId, bytes, totalBytes),
-        logContext: 'shareLivePhotoVideo[$imageFileId]',
-      );
-
-      if (!videoResult.isSuccess || videoResult.remoteAssetId == null) {
-        if (!videoResult.isCancelled && videoResult.errorMessage != null) {
-          onError?.call(imageFileId, videoResult.errorMessage!);
-          onError?.call(videoFileId, videoResult.errorMessage!);
-        }
-        return;
-      }
-
-      final imageResult = await _uploadRepository.uploadFile(
-        file: embedded?.photo ?? imageFile,
-        uploadChecksum: embedded?.photoChecksum,
-        livePhotoContentIdentifier: contentIdentifier,
-        originalFileName: imageName,
-        fields: {...fields, 'livePhotoVideoId': videoResult.remoteAssetId!},
-        cancelToken: cancelToken,
-        onProgress: (bytes, totalBytes) => onProgress?.call(imageFileId, bytes, totalBytes),
-        logContext: 'shareLivePhotoImage[$imageFileId]',
-      );
-
-      if (imageResult.isSuccess && imageResult.remoteAssetId != null) {
-        onSuccess?.call(videoFileId, videoResult.remoteAssetId!);
-        onSuccess?.call(imageFileId, imageResult.remoteAssetId!);
-      } else if (!imageResult.isCancelled && imageResult.errorMessage != null) {
-        onError?.call(imageFileId, imageResult.errorMessage!);
-        onError?.call(videoFileId, imageResult.errorMessage!);
-      }
-    } catch (e) {
-      onError?.call(imageFileId, e.toString());
-      onError?.call(videoFileId, e.toString());
-    } finally {
-      embedded?.dispose();
-      await _cleanupShareIntentTempFile(imageOriginalPath, imageFile);
-      await _cleanupShareIntentTempFile(videoOriginalPath, videoFile);
-    }
-  }
-
   void cancel() {
     shouldAbortUpload = true;
   }
@@ -323,7 +292,10 @@ class ForegroundUploadService {
     bool Function(T item)? shouldSkip,
     int concurrentWorkers = 3,
   }) async {
-    await _storageRepository.clearCache();
+    // OHOS background tasks may still own extracted videos in the shared plugin cache.
+    if (!CurrentPlatform.isOhos) {
+      await _storageRepository.clearCache();
+    }
     shouldAbortUpload = false;
 
     int currentIndex = 0;
@@ -363,19 +335,25 @@ class ForegroundUploadService {
     LocalAsset asset,
     Completer<void>? cancelToken, {
     required UploadCallbacks callbacks,
+    String? userId,
   }) async {
     final t = StaticTranslations.instance;
-    final assetNotFoundOnDevice = CurrentPlatform.isAndroid
+    final assetNotFoundOnDevice = CurrentPlatform.isOhos
+        ? t.ohos_backup_asset_failed
+        : CurrentPlatform.isAndroid
         ? t.asset_not_found_on_device_android
         : t.asset_not_found_on_device_ios;
     File? file;
     File? livePhotoFile;
-    OhosLivePhotoUpload? embedded;
+    String? motionError;
+    File? cloudDownload;
 
     try {
       final remoteId = (await _assetService.getLocalAsset(asset.id))?.remoteId;
       if (remoteId != null) {
-        final remoteChecksum = Platform.isOhos ? await _backupRepository.readRemoteUploadChecksum(remoteId) : null;
+        final remoteChecksum = CurrentPlatform.isOhos
+            ? await _backupRepository.readRemoteUploadChecksum(remoteId)
+            : null;
         await _handleUploadSuccess(asset, remoteId, callbacks, uploadChecksum: remoteChecksum);
         return;
       }
@@ -388,8 +366,8 @@ class ForegroundUploadService {
 
       final isAvailableLocally = await _storageRepository.isAssetAvailableLocally(asset.id);
 
-      if (!isAvailableLocally && (CurrentPlatform.isIOS || Platform.isOhos)) {
-        _logger.info("Loading iCloud asset ${asset.id} - ${asset.name}");
+      if (!isAvailableLocally && (CurrentPlatform.isIOS || CurrentPlatform.isOhos)) {
+        _logger.info("Loading cloud asset ${asset.id} - ${asset.name}");
 
         // Create progress handler for iCloud download
         PMProgressHandler? progressHandler;
@@ -402,7 +380,8 @@ class ForegroundUploadService {
 
         try {
           file = await _storageRepository.loadFileFromCloud(asset.id, progressHandler: progressHandler);
-          if (entity.isLivePhoto) {
+          cloudDownload = file;
+          if (entity.isLivePhoto && !CurrentPlatform.isOhos) {
             livePhotoFile = await _storageRepository.loadMotionFileFromCloud(
               asset.id,
               progressHandler: progressHandler,
@@ -416,12 +395,15 @@ class ForegroundUploadService {
         file = await _storageRepository.getFileForAsset(asset.id);
         if (file == null) {
           _logger.warning("Failed to get file ${asset.id} - ${asset.name}");
-          callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
+          callbacks.onError?.call(
+            asset.localId!,
+            CurrentPlatform.isOhos ? t.ohos_backup_file_failed : assetNotFoundOnDevice,
+          );
           return;
         }
 
         // For live photos, get the motion video file
-        if (entity.isLivePhoto) {
+        if (entity.isLivePhoto && !CurrentPlatform.isOhos) {
           livePhotoFile = await _storageRepository.getMotionFileForAsset(asset);
           if (livePhotoFile == null) {
             _logger.warning("Failed to obtain motion part of the livePhoto - ${asset.name}");
@@ -430,13 +412,38 @@ class ForegroundUploadService {
         }
       }
 
+      if (CurrentPlatform.isOhos && file != null && entity.isLivePhoto) {
+        try {
+          livePhotoFile = await _storageRepository.loadOhosMotionFile(entity, abortTrigger: cancelToken?.future);
+          if (livePhotoFile == null && cancelToken?.isCompleted != true) {
+            throw StateError('No motion video returned by the gallery');
+          }
+        } catch (error, stack) {
+          _logger.warning('Motion extraction failed for ${asset.name}', error, stack);
+          motionError = error.toString();
+          if (userId != null && await _backupRepository.hasUploadedStill(userId, asset.checksum)) {
+            callbacks.onError?.call(asset.localId!, '${t.ohos_backup_still_exists}\n$motionError');
+            return;
+          }
+        }
+      }
+      if (CurrentPlatform.isOhos && cancelToken?.isCompleted == true) {
+        return;
+      }
+
       if (file == null) {
-        _logger.warning("Failed to obtain file from iCloud for asset ${asset.id} - ${asset.name}");
-        callbacks.onError?.call(asset.localId!, t.asset_not_found_on_icloud);
+        _logger.warning("Failed to obtain file from cloud for asset ${asset.id} - ${asset.name}");
+        callbacks.onError?.call(
+          asset.localId!,
+          CurrentPlatform.isOhos ? t.ohos_backup_download_failed : t.asset_not_found_on_icloud,
+        );
         return;
       }
 
       final fileName = await _assetMediaRepository.getOriginalFilename(asset.id) ?? asset.name;
+      if (CurrentPlatform.isOhos && cancelToken?.isCompleted == true) {
+        return;
+      }
       // Some apps (e.g. DJI/Fusion) return names without an extension; fall back to the asset name for those.
       final extension = p.extension(file.path).isNotEmpty ? p.extension(file.path) : p.extension(asset.name);
       final originalFileName = p.setExtension(fileName, extension);
@@ -457,37 +464,14 @@ class ForegroundUploadService {
       String? livePhotoVideoId;
       String? contentIdentifier;
       if (entity.isLivePhoto && livePhotoFile != null) {
-        if (Platform.isOhos) {
-          embedded = await OhosLivePhotoUpload.prepare(isAvailableLocally ? entity.originFile : file, livePhotoFile);
-          if (embedded != null && asset.checksum != null && embedded.sourceChecksum != asset.checksum) {
-            embedded.dispose();
-            embedded = null;
-          }
-          if (embedded == null) {
-            contentIdentifier = ohosLivePhotoContentIdentifier(asset.id);
-          } else {
-            await _backupRepository.rememberOhosLivePhotoUpload(
-              asset.id,
-              embedded.sourceChecksum,
-              embedded.photoChecksum,
-            );
-            final remoteId = await _backupRepository.findUploadedOhosLivePhoto(
-              Store.get(StoreKey.currentUser).id,
-              embedded.sourceChecksum,
-              embedded.photoChecksum,
-            );
-            if (remoteId != null) {
-              callbacks.onSuccess?.call(asset.id, remoteId);
-              return;
-            }
-          }
+        if (CurrentPlatform.isOhos) {
+          contentIdentifier = ohosLivePhotoContentIdentifier(asset.id);
         }
         final livePhotoTitle = p.setExtension(originalFileName, p.extension(livePhotoFile.path));
 
         final onProgress = callbacks.onProgress;
         final livePhotoResult = await _uploadRepository.uploadFile(
-          file: embedded?.video ?? livePhotoFile,
-          uploadChecksum: embedded?.videoChecksum,
+          file: livePhotoFile,
           livePhotoContentIdentifier: contentIdentifier,
           originalFileName: livePhotoTitle,
           // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
@@ -502,11 +486,12 @@ class ForegroundUploadService {
         if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
           livePhotoVideoId = livePhotoResult.remoteAssetId;
         }
-        if (embedded != null && livePhotoVideoId == null) {
+        if (CurrentPlatform.isOhos && livePhotoVideoId == null) {
           if (livePhotoResult.isCancelled) {
             shouldAbortUpload = true;
           } else {
-            callbacks.onError?.call(asset.localId!, livePhotoResult.errorMessage ?? 'Live Photo video upload failed');
+            _logger.warning('Video upload failed for ${asset.name}: ${livePhotoResult.errorMessage}');
+            callbacks.onError?.call(asset.localId!, t.ohos_backup_video_failed);
           }
           return;
         }
@@ -517,7 +502,7 @@ class ForegroundUploadService {
       }
 
       // Add cloudId metadata only to the still image, not the motion video, becasue when the sync id happens, the motion video can get associated with the wrong still image.
-      if ((CurrentPlatform.isIOS || Platform.isOhos) && asset.cloudId != null) {
+      if ((CurrentPlatform.isIOS || CurrentPlatform.isOhos) && asset.cloudId != null) {
         fields['metadata'] = jsonEncode([
           RemoteAssetMetadataItem(
             key: RemoteAssetMetadataKey.mobileApp,
@@ -534,8 +519,7 @@ class ForegroundUploadService {
 
       final onProgress = callbacks.onProgress;
       final result = await _uploadRepository.uploadFile(
-        file: embedded?.photo ?? file,
-        uploadChecksum: embedded?.photoChecksum,
+        file: file,
         livePhotoContentIdentifier: livePhotoVideoId == null ? null : contentIdentifier,
         originalFileName: originalFileName,
         fields: fields,
@@ -547,7 +531,14 @@ class ForegroundUploadService {
       );
 
       if (result.isSuccess && result.remoteAssetId != null) {
-        await _handleUploadSuccess(asset, result.remoteAssetId!, callbacks, uploadChecksum: embedded?.photoChecksum);
+        if (motionError != null) {
+          (callbacks.onStillUploaded ?? callbacks.onError)?.call(
+            asset.localId!,
+            '${t.ohos_backup_still_only}\n$motionError',
+          );
+          return;
+        }
+        await _handleUploadSuccess(asset, result.remoteAssetId!, callbacks);
       } else if (result.isCancelled) {
         shouldAbortUpload = true;
       } else if (result.errorMessage != null) {
@@ -567,7 +558,6 @@ class ForegroundUploadService {
       _logger.severe(() => "Error backup asset: $error", stackTrace);
       callbacks.onError?.call(asset.localId!, error.toString());
     } finally {
-      embedded?.dispose();
       if (Platform.isIOS) {
         try {
           await file?.delete();
@@ -576,21 +566,16 @@ class ForegroundUploadService {
           _logger.severe(() => "ERROR deleting file: $error", stackTrace);
         }
       }
-      // On OHOS the file path points to the media library and is not accessible
-      // from Dart's dart:io. The media library manages its own lifecycle, so
-      // there is nothing to clean up here.
-      if (Platform.isOhos) {
-        try {
-          await livePhotoFile?.delete();
-        } catch (error, stackTrace) {
-          _logger.severe(() => "ERROR deleting file: ${error.toString()}", stackTrace);
+      if (Platform.operatingSystem == 'ohos') {
+        if (livePhotoFile != null) {
+          await deleteOhosUploadCache(livePhotoFile);
+        }
+        if (cloudDownload != null) {
+          await deleteOhosUploadCache(cloudDownload);
         }
       }
     }
   }
-
-  Future<void> rememberOhosLivePhotoUpload(String assetId, OhosLivePhotoUpload embedded) =>
-      _backupRepository.rememberOhosLivePhotoUpload(assetId, embedded.sourceChecksum, embedded.photoChecksum);
 
   Future<void> _handleUploadSuccess(
     LocalAsset asset,
@@ -719,71 +704,60 @@ class ForegroundUploadService {
       }
     } catch (_) {}
   }
-
-  List<_ShareIntentUploadItem> _mergeOhosPickedLivePhotos(List<File> files) {
-    final candidates = <String, List<File>>{};
-    for (final file in files) {
-      final key = _ohosPickedLivePhotoKey(file);
-      if (key == null) {
-        continue;
-      }
-      candidates.putIfAbsent(key, () => []).add(file);
-    }
-
-    final pairs = <String, _OhosPickedLivePhotoPair>{};
-    for (final entry in candidates.entries) {
-      final images = entry.value.where(_isOhosPickedImage).toList();
-      final videos = entry.value.where(_isOhosPickedLivePhotoVideo).toList();
-      if (images.length == 1 && videos.length == 1) {
-        pairs[entry.key] = _OhosPickedLivePhotoPair(image: images.single, video: videos.single);
-      }
-    }
-
-    final items = <_ShareIntentUploadItem>[];
-    final emittedPairs = <String>{};
-    for (final file in files) {
-      final key = _ohosPickedLivePhotoKey(file);
-      final pair = key == null ? null : pairs[key];
-      if (pair == null) {
-        items.add(_ShareIntentUploadItem.file(file));
-      } else if (emittedPairs.add(key!)) {
-        items.add(_ShareIntentUploadItem.livePhotoPair(pair));
-      }
-    }
-    return items;
-  }
-
-  String? _ohosPickedLivePhotoKey(File file) {
-    final name = _fileNameFromUriOrPath(file.path);
-    final extension = p.extension(name).toLowerCase();
-    if (!_ohosPickedImageExtensions.contains(extension) && extension != '.mp4') {
-      return null;
-    }
-    return p.basenameWithoutExtension(name).toLowerCase();
-  }
-
-  bool _isOhosPickedImage(File file) {
-    return _ohosPickedImageExtensions.contains(p.extension(_fileNameFromUriOrPath(file.path)).toLowerCase());
-  }
-
-  bool _isOhosPickedLivePhotoVideo(File file) {
-    return p.extension(_fileNameFromUriOrPath(file.path)).toLowerCase() == '.mp4';
-  }
 }
 
-const _ohosPickedImageExtensions = {'.jpg', '.jpeg', '.heic', '.heif', '.png', '.webp'};
+class _ExternalMediaBackupGuard {
+  _ExternalMediaBackupGuard(this.repository, this.userId, this.remoteSyncComplete, {this.photo = false});
 
-class _ShareIntentUploadItem {
-  final File? file;
-  final _OhosPickedLivePhotoPair? livePhotoPair;
+  final BackupRepository repository;
+  final String userId;
+  final bool remoteSyncComplete;
+  final bool photo;
+  StreamSubscription<Set<String>>? _subscription;
+  Future<void>? _initialization;
+  Set<String> _matches = {};
+  Object? _error;
+  StackTrace? _errorStack;
 
-  const _ShareIntentUploadItem.file(this.file) : livePhotoPair = null;
-  const _ShareIntentUploadItem.livePhotoPair(this.livePhotoPair) : file = null;
-}
+  Future<void> _listen() {
+    return _initialization ??= () async {
+      final ready = Completer<void>();
+      _subscription =
+          (photo ? repository.watchExternalPhotoMatches(userId) : repository.watchExternalVideoMatches(userId)).listen(
+            (matches) {
+              _matches = matches;
+              if (!ready.isCompleted) {
+                ready.complete();
+              }
+            },
+            onError: (Object error, StackTrace stack) {
+              _error = error;
+              _errorStack = stack;
+              if (!ready.isCompleted) {
+                ready.completeError(error, stack);
+              }
+            },
+          );
+      await ready.future;
+    }();
+  }
 
-class _OhosPickedLivePhotoPair {
-  final File image;
-  final File video;
+  Future<bool> shouldSkip(LocalAsset asset) async {
+    if ((photo ? !asset.isImage : !asset.isVideo) || !await _enabled()) {
+      return false;
+    }
+    if (!remoteSyncComplete) {
+      return true;
+    }
+    await _listen();
+    if (_error case final error?) {
+      Error.throwWithStackTrace(error, _errorStack ?? StackTrace.current);
+    }
+    return await _enabled() && _matches.contains(asset.id);
+  }
 
-  const _OhosPickedLivePhotoPair({required this.image, required this.video});
+  Future<bool> _enabled() =>
+      photo ? repository.externalPhotoMatchingEnabled() : repository.externalVideoMatchingEnabled();
+
+  Future<void> dispose() async => _subscription?.cancel();
 }

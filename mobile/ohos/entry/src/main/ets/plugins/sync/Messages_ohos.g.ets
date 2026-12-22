@@ -809,6 +809,8 @@ export abstract class NativeSyncApiOhos {
 
   abstract getAssetsForAlbum(albumId: string, updatedTimeCond: number | undefined, result: Result<Array<PlatformAsset>>): void;
 
+  abstract getPhotoSizes(assetIds: Array<string>, stillAssetIds: Array<string>, result: Result<Map<string, Array<number>>>): void;
+
   abstract hashAssets(assetIds: Array<string>, allowNetworkAccess: boolean, result: Result<Array<HashResult>>): void;
 
   abstract cancelHashing(): void;
@@ -1049,6 +1051,42 @@ export abstract class NativeSyncApiOhos {
               let resultCallback: Result<Array<PlatformAsset>> = new ResultImp();
 
               api!.getAssetsForAlbum(args[0] as string, args[1] as number | undefined, resultCallback);
+            } });
+      } else {
+        channel.setMessageHandler(null);
+      }
+    }
+    {
+      let channel: BasicMessageChannel<Object> =
+          new BasicMessageChannel(
+              binaryMessenger, 'dev.flutter.pigeon.immich_mobile.NativeSyncApiOhos.getPhotoSizes' + separatedMessageChannelSuffix, NativeSyncApiOhos.getCodec());
+      if (api != null) {
+        channel.setMessageHandler({
+            onMessage(message: Object, reply: Reply<Object>) {
+              if (!(Array.isArray(message))) {
+                  reply.reply(wrapError(new Error('Invalid Pigeon message: expected List.')));
+                  return;
+              }
+              let args: Array<Object> = message as Array<Object>;
+              if (args.length < 2) {
+                  reply.reply(wrapError(new Error('Invalid Pigeon message: expected at least 2 argument(s).')));
+                  return;
+              }
+              class ResultImp implements Result<Map<string, Array<number>>>{
+                    success(result: Map<string, Array<number>>): void {
+                      let res: Array<Object | null> = [];
+                      res.push(result);
+                      reply.reply(res);
+                    }
+
+                    error(error: Error): void {
+                      let wrappedError: Array<Object | null> = wrapError(error);
+                      reply.reply(wrappedError);
+                    }
+              }
+              let resultCallback: Result<Map<string, Array<number>>> = new ResultImp();
+
+              api!.getPhotoSizes(args[0] as Array<string>, args[1] as Array<string>, resultCallback);
             } });
       } else {
         channel.setMessageHandler(null);

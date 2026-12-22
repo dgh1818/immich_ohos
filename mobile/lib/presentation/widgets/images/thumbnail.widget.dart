@@ -257,11 +257,11 @@ class _ThumbnailRenderBox extends RenderBox {
   bool isRepaintBoundary = true;
 
   _ThumbnailRenderBox({
-    required TickerProvider vsync,
-    required ui.Image? image,
-    required BoxFit fit,
-    required Gradient placeholderGradient,
-  }) : _vsync = vsync, _image = image, _fit = fit, _placeholderGradient = placeholderGradient;
+    required this._vsync,
+    required this._image,
+    required this._fit,
+    required this._placeholderGradient,
+  });
 
   double get _fadeValue {
     final fade = _fade;

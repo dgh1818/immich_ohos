@@ -3,7 +3,7 @@ import 'package:pigeon/pigeon.dart';
 @ConfigurePigeon(
   PigeonOptions(
     dartOut: 'lib/platform/local_image_api_ohos.g.dart',
-    arkTSOut: 'ohos/entry/src/main/ets/plugins/images/LocalImages.g.ets',
+    arkTSOut: 'ohos/entry/src/main/ets/plugins/Images/LocalImages.g.ets',
     arkTSOptions: ArkTSOptions(),
     dartOptions: DartOptions(),
     dartPackageName: 'immich_mobile',
@@ -19,6 +19,7 @@ abstract class LocalImageApiOhos {
     required int height,
     required bool isVideo,
     required bool preferEncoded,
+    required bool allowHdr,
   });
 
   void cancelRequest(int requestId);

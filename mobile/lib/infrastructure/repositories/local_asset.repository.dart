@@ -138,7 +138,8 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
                 innerJoin(_db.localAssetEntity, _db.localAlbumAssetEntity.assetId.equalsExp(_db.localAssetEntity.id)),
                 innerJoin(
                   _db.remoteAssetEntity,
-                  _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum),
+                  _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum) &
+                      CustomExpression<bool>(ohosLivePhotoChecksumMatch('local_asset_entity', 'remote_asset_entity')),
                   useColumns: false,
                 ),
               ])..where(
@@ -176,7 +177,11 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
       ..where(_db.localAlbumEntity.isIosSharedAlbum.equals(true));
 
     final query = _db.localAssetEntity.select().join([
-      innerJoin(_db.remoteAssetEntity, _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum)),
+      innerJoin(
+        _db.remoteAssetEntity,
+        _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum) &
+            CustomExpression<bool>(ohosLivePhotoChecksumMatch('local_asset_entity', 'remote_asset_entity')),
+      ),
       leftOuterJoin(_db.remoteExifEntity, _db.remoteAssetEntity.id.equalsExp(_db.remoteExifEntity.assetId)),
     ]);
 

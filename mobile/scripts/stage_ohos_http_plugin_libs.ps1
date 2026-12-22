@@ -32,7 +32,8 @@ if ([string]::IsNullOrWhiteSpace($OhpmRoot)) {
 if ([string]::IsNullOrWhiteSpace($DartApiDlRoot)) {
     $DartApiDlRoot = Join-Path $repoRoot 'third_party\jni\src\include'
 }
-if ([string]::IsNullOrWhiteSpace($CurlIncludeRoot)) {
+$useDefaultCurlHeaders = [string]::IsNullOrWhiteSpace($CurlIncludeRoot)
+if ($useDefaultCurlHeaders) {
     $CurlIncludeRoot = Join-Path $repoRoot 'ohos\entry\src\main\cpp\thirdparty\curl'
 }
 
@@ -146,7 +147,11 @@ function Build-NativeLibrary {
     $libsDir = Join-Path (Join-Path $PluginRoot 'libs') $Architecture
     $curlIncludeDir = Join-Path (Join-Path $CurlIncludeRoot $Architecture) 'include'
 
-    if (-not (Test-Path $curlIncludeDir)) {
+    # Prefer headers staged for this ABI, otherwise reuse the downloader's vendored curl headers.
+    if ($useDefaultCurlHeaders -and -not (Test-Path "$curlIncludeDir/curl/curl.h")) {
+        $curlIncludeDir = Join-Path $repoRoot '../../package_flutter/background_downloader_ohos/ohos/third_party/curl/include'
+    }
+    if (-not (Test-Path "$curlIncludeDir/curl/curl.h")) {
         throw "Required curl include directory does not exist: $curlIncludeDir"
     }
     if (-not (Test-Path $libsDir)) {

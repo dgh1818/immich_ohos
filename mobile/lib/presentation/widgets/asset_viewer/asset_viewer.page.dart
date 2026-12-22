@@ -29,6 +29,7 @@ import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart'
 import 'package:immich_mobile/providers/cast.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/current_album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/setting.provider.dart' as store_settings;
+import 'package:immich_mobile/providers/infrastructure/settings.provider.dart' show appConfigProvider;
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/utils/system_ui.utils.dart';
 import 'package:immich_mobile/utils/viewer_hdr.dart';
@@ -123,10 +124,10 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
   // as deterministic HLG and converts SDR via VPE (falling back to SDR on
   // devices where the conversion is unavailable).
   ui.ImageDynamicRangePolicy? _resolveDynamicRangePolicy() {
-    if (ref.read(store_settings.settingsProvider).get(Setting.aiHdr)) {
-      return ui.ImageDynamicRangePolicy.aiHdrAuto;
-    }
-    return _isImageHdrEnabled ? ui.ImageDynamicRangePolicy.preserve : null;
+    return ViewerHdr.imagePolicy(
+      enabled: _isImageHdrEnabled,
+      aiEnabled: ref.read(store_settings.settingsProvider).get(Setting.aiHdr),
+    );
   }
 
   bool get _canUseRef => mounted && !_isDisposing;
@@ -395,9 +396,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
   }
 
   ImageProvider _getHdrImageProvider(BaseAsset asset) {
-    final useLocalAsset =
-        asset.hasLocal &&
-        (!asset.hasRemote || !ref.read(store_settings.settingsProvider).get(Setting.preferRemoteImage));
+    final useLocalAsset = asset.hasLocal && (!asset.hasRemote || !ref.read(appConfigProvider).image.preferRemote);
     return getFullImageProvider(
       asset,
       size: useLocalAsset ? const Size(-1, -1) : const Size(1080, 1920),
@@ -423,16 +422,16 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
         return;
       }
 
-      if (synchronousCall) {
-        gotSyncImage = true;
-      }
-
       // Ignore the small placeholder tier: flipping the surface (or even the
       // image mode) on it re-enables HLG while the hero still draws SDR
       // frames — the white flash on entry.  Only preview-sized content
       // decides the HDR mode and the surface flip.
       if (info.image.width < 800) {
         return;
+      }
+
+      if (synchronousCall) {
+        gotSyncImage = true;
       }
 
       final hdr = ViewerHdr.imageModeFromHdrColorSpace(info.image.hdrColorSpace);
@@ -446,7 +445,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
         _engineHdrOn = true;
         ViewerHdr.enableEngine(imageEnabled: _isImageHdrEnabled, videoEnabled: false);
       }
-    }, onError: (_, __) {});
+    }, onError: (_, _) {});
 
     stream.addListener(_imageListener!);
 
@@ -487,10 +486,9 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
 
     final cachedHdr = _assetHdrModeCache[asset.heroTag];
 
-    if (cachedHdr != null) {
-      // 如果这张图之前已经解码/判断过，先用上次结果，避免 HDR 图先闪 SDR
-      ViewerHdr.applyImageMode(enabled: _isImageHdrEnabled, hdr: cachedHdr);
-    }
+    // Always restore image mode immediately after leaving a video. Per-image
+    // metadata is refreshed by the listener without changing the HLG surface.
+    ViewerHdr.applyImageMode(enabled: true, hdr: cachedHdr ?? 0);
 
     _watchImageHdr(asset, _getHdrImageProvider(asset), resetToSdrIfNoSyncImage: cachedHdr == null);
   }
@@ -549,7 +547,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
       unawaited(_setSystemUIMode(controls, details));
     });
 
-    ref.listen(assetViewerProvider.select((value) => value.currentAsset?.heroTag), (_, __) {
+    ref.listen(assetViewerProvider.select((value) => value.currentAsset?.heroTag), (_, _) {
       if (!_canUseRef) {
         return;
       }
@@ -580,7 +578,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
       store_settings.settingsProvider.select(
         (settings) => (settings.get(Setting.imageHdr), settings.get(Setting.videoHdr), settings.get(Setting.aiHdr)),
       ),
-      (_, __) {
+      (_, _) {
         if (!_canUseRef) {
           return;
         }

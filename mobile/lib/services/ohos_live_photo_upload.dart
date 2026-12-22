@@ -1,7 +1,5 @@
-import 'dart:async';
 import 'dart:io';
 
-import 'package:immich_mobile/services/ohos_live_photo_metadata.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -11,60 +9,26 @@ const _photoName = 'photo.jpg';
 const _videoName = 'motion.mp4';
 final _logger = Logger('OhosLivePhotoUpload');
 
-class OhosLivePhotoUpload {
-  final File photo;
-  final File video;
-  final String sourceChecksum;
-  final String photoChecksum;
-  final String videoChecksum;
-
-  const OhosLivePhotoUpload(this.photo, this.video, this.sourceChecksum, this.photoChecksum, this.videoChecksum);
-
-  static Future<OhosLivePhotoUpload?> prepare(FutureOr<File?> originalPhoto, File video, {bool queued = false}) async {
-    if (!Platform.isOhos) {
-      return null;
-    }
-    Directory? directory;
-    try {
-      final photo = await originalPhoto;
-      if (photo == null) {
-        return null;
-      }
-      final offsets = await livePhotoInsertionOffsets(photo, video);
-      if (offsets == null) {
-        return null;
-      }
-      final checksum = await livePhotoFileChecksum(photo);
-      final root = queued ? await getApplicationSupportDirectory() : Directory.systemTemp;
-      directory = await root.createTemp(_prefix);
-      final stagedPhoto = File(p.join(directory.path, _photoName));
-      final stagedVideo = File(p.join(directory.path, _videoName));
-      final (identifier, videoChecksum) = await writeEmbeddedLivePhotoVideo(
-        video,
-        stagedVideo,
-        expectedSize: offsets.$2,
-        photoChecksum: checksum,
-      );
-      final photoChecksum = await writeEmbeddedLivePhotoImage(
-        photo,
-        stagedPhoto,
-        insertionOffset: offsets.$1,
-        identifier: identifier,
-        sourceChecksum: checksum,
-      );
-      return OhosLivePhotoUpload(stagedPhoto, stagedVideo, checksum, photoChecksum, videoChecksum);
-    } catch (error, stackTrace) {
-      _logger.warning('Could not prepare embedded Live Photo copies', error, stackTrace);
-      if (directory != null) {
-        _deleteCopies(directory);
-      }
-      return null;
-    }
+// photo_manager creates a unique directory per extraction. Never remove a gallery original.
+Future<void> deleteOhosUploadCache(File file) async {
+  final directory = file.parent;
+  final kind = p.basename(directory.parent.path);
+  if (kind != 'movingPhoto' && kind != 'originalPhoto' && kind != 'originalVideo') {
+    return;
   }
-
-  void dispose() => _deleteCopies(photo.parent);
+  try {
+    final root = p.join((await getTemporaryDirectory()).path, 'photo_manager', kind);
+    if (!p.equals(directory.parent.path, root) || !file.existsSync()) {
+      return;
+    }
+    await file.delete();
+    await directory.delete();
+  } catch (error) {
+    _logger.warning('Could not remove upload cache file', error);
+  }
 }
 
+// Finish and clean up embedded pairs queued by previous versions.
 Future<File?> queuedEmbeddedLivePhoto(String videoPath) async {
   final directory = File(videoPath).parent;
   return await _isQueuedCopy(videoPath) && p.basename(videoPath) == _videoName
@@ -80,7 +44,7 @@ Future<void> deleteQueuedEmbeddedLivePhoto(String path) async {
 
 Future<bool> _isQueuedCopy(String path) async {
   final directory = File(path).parent;
-  if (!Platform.isOhos ||
+  if (Platform.operatingSystem != 'ohos' ||
       !(p.basename(path) == _photoName || p.basename(path) == _videoName) ||
       !p.basename(directory.path).startsWith(_prefix)) {
     return false;

@@ -36,12 +36,12 @@ class LocalSyncService {
   LocalSyncService({
     required this._localAlbumRepository,
     required this._localAssetRepository,
-    required NativeSyncApiOhos nativeSyncApi,
+    required this._nativeSyncApi,
     required this._trashedLocalAssetRepository,
     required this._assetMediaRepository,
     required this._permissionRepository,
     this._cancellation,
-  }) : _nativeSyncApi = nativeSyncApi {
+  }) {
     if (!CurrentPlatform.isOhos) {
       unawaited(_cancellation?.future.then((_) => _nativeSyncApi.cancelSync().onError(_log.warning)));
     }
@@ -382,6 +382,9 @@ class LocalSyncService {
   }
 
   bool _assetsEqual(LocalAsset a, LocalAsset b) {
+    if (CurrentPlatform.isOhos && (a.name != b.name || a.type != b.type || !a.updatedAt.isAtSameMomentAs(b.updatedAt))) {
+      return false;
+    }
     if (CurrentPlatform.isAndroid) {
       return a.updatedAt.isAtSameMomentAs(b.updatedAt) &&
           a.createdAt.isAtSameMomentAs(b.createdAt) &&

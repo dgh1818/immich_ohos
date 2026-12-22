@@ -4,6 +4,9 @@
 
 #include <napi/native_api.h>
 #include <js_native_api.h>
+extern "C" {
+#include "native_core.h"
+}
 
 namespace {
 
@@ -119,12 +122,60 @@ napi_value Copy(napi_env env, napi_callback_info info) {
   return MakeInt64(env, static_cast<int64_t>(copy_length));
 }
 
+// ArkTS keeps the streamed buffer and flag alive until this worker returns.
+napi_value DecodeImage(napi_env env, napi_callback_info info) {
+  size_t argc = 5;
+  napi_value args[5];
+  int64_t length = 0, flag = 0, address = 0;
+  uint32_t width = 0, height = 0;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 5 ||
+      napi_get_value_int64(env, args[1], &length) != napi_ok || length <= 0 ||
+      napi_get_value_uint32(env, args[2], &width) != napi_ok ||
+      napi_get_value_uint32(env, args[3], &height) != napi_ok ||
+      napi_get_value_int64(env, args[4], &flag) != napi_ok || !flag) {
+    return ReturnUndefined(env);
+  }
+  void* data = nullptr;
+  size_t size = 0;
+  if (napi_get_value_int64(env, args[0], &address) == napi_ok) {
+    data = reinterpret_cast<void*>(address);
+  } else if (napi_get_arraybuffer_info(env, args[0], &data, &size) != napi_ok ||
+             size != static_cast<size_t>(length)) {
+    return ReturnUndefined(env);
+  }
+  NativeCoreImageInfo decoded{};
+  auto* pixels = native_core_decode_image(static_cast<const uint8_t*>(data), length, false,
+      width, height, 16384, reinterpret_cast<bool*>(flag), &decoded);
+  napi_value result;
+  if (!pixels || decoded.bit_depth != 8 || napi_create_object(env, &result) != napi_ok ||
+      napi_set_named_property(env, result, "width", MakeInt64(env, decoded.width)) != napi_ok ||
+      napi_set_named_property(env, result, "height", MakeInt64(env, decoded.height)) != napi_ok ||
+      napi_set_named_property(env, result, "pointer", MakeInt64(env, reinterpret_cast<int64_t>(pixels))) != napi_ok) {
+    std::free(pixels);
+    return ReturnUndefined(env);
+  }
+  return result;
+}
+
+napi_value CancelDecode(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg;
+  int64_t flag = 0;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) == napi_ok && argc == 1 &&
+      napi_get_value_int64(env, arg, &flag) == napi_ok) {
+    native_core_cancel(reinterpret_cast<bool*>(flag));
+  }
+  return ReturnUndefined(env);
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor descriptors[] = {
     {"allocate", nullptr, Allocate, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"free", nullptr, Free, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"realloc", nullptr, Realloc, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"copy", nullptr, Copy, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"decodeImage", nullptr, DecodeImage, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"cancelDecode", nullptr, CancelDecode, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(descriptors) / sizeof(descriptors[0]), descriptors);
   return exports;

@@ -155,6 +155,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
         );
       }
 
+      // Attempt to retrieve LocalAsset, falling back to remote if it cannot be found
       final localAsset = await _localPlaybackAsset(videoAsset);
       if (!_canUseRef) {
         return null;
@@ -372,8 +373,9 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   Widget build(BuildContext context) {
     final isCasting = ref.watch(castProvider.select((c) => c.isCasting));
     final status = ref.watch(videoPlayerProvider(widget.asset.id).select((v) => v.status));
-    // Remove the native view as soon as the route starts leaving so iOS can
-    // dispose it before the transition consumes the remaining platform-view frames.
+    // https://github.com/flutter/flutter/issues/97499: iOS platform views are only disposed in frames containing platform views, or on
+    // the first frame after a platform view disappears. Animating this view away uses those disappearing frames. Instead, forcibly remove
+    // the view from the tree when we start a route transition, which has the side effect of properly ordering the `dispose`
     final isRouteActive = ModalRoute.of(context)?.isActive ?? true;
     _showPlayer = !isCasting && isRouteActive;
     if (!_showPlayer && _controller != null) {

@@ -3,6 +3,13 @@ import 'dart:ui' as ui;
 class ViewerHdr {
   const ViewerHdr._();
 
+  static ui.ImageDynamicRangePolicy? imagePolicy({required bool enabled, required bool aiEnabled}) {
+    if (!enabled) {
+      return null;
+    }
+    return aiEnabled ? ui.ImageDynamicRangePolicy.aiHdrAuto : ui.ImageDynamicRangePolicy.preserve;
+  }
+
   static void enableEngine({required bool imageEnabled, required bool videoEnabled}) {
     ui.SetHdr.enableHdr(enable_hdr: imageEnabled || videoEnabled);
   }

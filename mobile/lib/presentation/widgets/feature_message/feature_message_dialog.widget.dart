@@ -10,7 +10,6 @@ import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/theme_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/feature_message/feature_message_placeholder.widget.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 Future<void> showFeatureMessageDialog(BuildContext context) {
   return showGeneralDialog<void>(
@@ -277,11 +276,6 @@ class _FeaturePage extends StatelessWidget {
                   highlight.body(context.t),
                   style: context.textTheme.bodyLarge?.copyWith(color: scheme.onSurfaceVariant, height: 1.4),
                 ),
-                if (highlight == FeatureHighlight.ohosUpdatesFork)
-                  TextButton(
-                    onPressed: () => launchUrl(Uri.parse(ohosMediaToolsUrl), mode: LaunchMode.externalApplication),
-                    child: const Text('Immich Media Tools ↗'),
-                  ),
               ],
             ),
           ),

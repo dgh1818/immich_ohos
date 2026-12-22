@@ -77,6 +77,19 @@ export class BackgroundServicePlugin implements FlutterPlugin, MethodCallHandler
     let ctx = this.uiContext;
     console.error(call.method);
     switch (call.method) {
+      case "pickUploadAssets": {
+        // Keep the gallery URIs so photo_manager can read PHOTO_SUBTYPE without copying the still.
+        try {
+          const options = new photoAccessHelper.PhotoSelectOptions();
+          options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_VIDEO_TYPE;
+          options.maxSelectNumber = 500;
+          const selection = await new photoAccessHelper.PhotoViewPicker().select(options);
+          result.success(selection.photoUris);
+        } catch (error) {
+          result.error("pickUploadAssets", (error as Error).message, null);
+        }
+        break;
+      }
       case "enable":
         let args0:ArrayList<ESObject> = call.args as ArrayList<ESObject>;
         dataPreferences.getPreferences(this.uiContext, BackupWorker.SHARED_PREF_NAME, (err, preferences) => {

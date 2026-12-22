@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
@@ -44,6 +45,7 @@ void main() {
     await SettingsRepository.ensureInitialized(db);
 
     await Store.put(StoreKey.serverEndpoint, 'http://demo.immich.app');
+    await Store.put(StoreKey.deviceId, 'test-ohos-device');
 
     registerFallbackValue(File('file'));
     registerFallbackValue(<String, String>{});
@@ -108,6 +110,124 @@ void main() {
   }
 
   group('uploadSingleAsset', () {
+    test('OHOS cancellation during extraction never retries or uploads the still', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      final cancel = Completer<void>();
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.isAssetAvailableLocally(asset.id)).thenAnswer((_) async => true);
+      when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => File('/gallery/live.jpg'));
+      when(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancel.future)).thenAnswer((_) async {
+        cancel.complete();
+        return null;
+      });
+      await sut.uploadManual(
+        [asset],
+        cancelToken: cancel,
+        callbacks: UploadCallbacks(onError: (_, message) => fail(message)),
+      );
+      verify(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancel.future)).called(1);
+      verifyZeroInteractions(mockUploadRepository);
+    });
+
+    for (final failure in ['none', 'extract', 'upload', 'existing', 'manual', 'stillFailed']) {
+      test('OHOS falls back to the still after one extraction failure ($failure)', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final asset = LocalAssetStub.image1;
+        final entity = MockAssetEntity();
+        final still = File('/gallery/live.jpg');
+        final motion = File('/cache/photo_manager/movingPhoto/live.mp4');
+        when(() => entity.isLivePhoto).thenReturn(true);
+        when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+        when(() => mockStorageRepository.isAssetAvailableLocally(asset.id)).thenAnswer((_) async => true);
+        when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => still);
+        var attempts = 0;
+        final cancel = failure == 'manual' ? Completer<void>() : null;
+        when(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancel?.future)).thenAnswer((
+          _,
+        ) async {
+          attempts++;
+          if (failure == 'manual') {
+            throw PlatformException(code: 'live photo error', message: 'Permission denied');
+          }
+          return failure == 'extract' || failure == 'existing' || failure == 'stillFailed' ? null : motion;
+        });
+        when(
+          () => mockBackupRepository.hasUploadedStill('user', asset.checksum),
+        ).thenAnswer((_) async => failure == 'existing');
+        when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => 'live.jpg');
+        final calls = <Map<Symbol, dynamic>>[];
+        when(
+          () => mockUploadRepository.uploadFile(
+            file: any(named: 'file'),
+            originalFileName: any(named: 'originalFileName'),
+            fields: any(named: 'fields'),
+            cancelToken: any(named: 'cancelToken'),
+            livePhotoContentIdentifier: any(named: 'livePhotoContentIdentifier'),
+            onProgress: any(named: 'onProgress'),
+            logContext: any(named: 'logContext'),
+          ),
+        ).thenAnswer((call) async {
+          calls.add(call.namedArguments);
+          if (call.namedArguments[#file] == still) {
+            call.namedArguments[#onProgress]?.call(25, 100);
+          }
+          return failure == 'upload' || failure == 'stillFailed'
+              ? UploadResult.error(errorMessage: 'failed')
+              : UploadResult.success(remoteAssetId: 'id-${calls.length}');
+        });
+        final errors = <String>[];
+        final progress = <double>[];
+        var stillUploaded = false;
+        final callbacks = UploadCallbacks(
+          onProgress: (id, name, bytes, total) => progress.add(bytes / total),
+          onStillUploaded: (id, message) {
+            stillUploaded = true;
+            errors.add(message);
+          },
+          onError: (id, message) => errors.add(message),
+        );
+        if (cancel != null) {
+          await sut.uploadManual([asset], cancelToken: cancel, callbacks: callbacks);
+        } else {
+          await sut.uploadSingleAsset(asset, null, userId: 'user', callbacks: callbacks);
+        }
+        verifyNever(() => entity.originFile);
+        final complete = failure == 'none';
+        expect(attempts, 1);
+        expect(errors, complete ? isEmpty : hasLength(1));
+        expect(calls.map((call) => call[#file]), [
+          if (complete || failure == 'upload') motion,
+          if (complete || failure == 'extract' || failure == 'manual' || failure == 'stillFailed') still,
+        ]);
+        expect(stillUploaded, failure == 'extract' || failure == 'manual');
+        if (failure == 'stillFailed') {
+          expect(errors.single, 'failed');
+        }
+        if (failure == 'existing') {
+          expect(errors.single, contains('ohos_backup_still_exists'));
+        }
+        if (failure == 'extract' || failure == 'manual') {
+          expect(progress, [0.25]);
+          expect(calls.single[#livePhotoContentIdentifier], isNull);
+          expect(calls.single[#fields], isNot(contains('livePhotoVideoId')));
+          expect(errors.single, contains('ohos_backup_still_only'));
+          if (failure == 'manual') {
+            expect(errors.single, contains('Permission denied'));
+          }
+        }
+        if (complete) {
+          expect(calls.first[#livePhotoContentIdentifier], isNotEmpty);
+          expect(calls.last[#livePhotoContentIdentifier], calls.first[#livePhotoContentIdentifier]);
+          expect(calls.last[#fields]['livePhotoVideoId'], 'id-1');
+        }
+      });
+    }
+
     test('should upload the motion part hidden and keep the still image visible', () async {
       final asset = LocalAssetStub.image1;
       final mockEntity = MockAssetEntity();
@@ -280,7 +400,10 @@ void main() {
       when(() => mockStorageRepository.getFileForAsset(accepted.id)).thenAnswer((_) async => File('/path/IMG_1.JPG'));
       when(() => mockAssetMediaRepository.getOriginalFilename(refused.id)).thenAnswer((_) async => 'AAAAA');
       when(() => mockAssetMediaRepository.getOriginalFilename(accepted.id)).thenAnswer((_) async => 'IMG_1.JPG');
-      when(() => mockBackupRepository.getCandidates('user')).thenAnswer((_) async => [refused, accepted]);
+      when(() => mockBackupRepository.getCandidates('user', applyExternalMatching: true))
+          .thenAnswer((_) async => [refused, accepted]);
+      when(() => mockBackupRepository.externalPhotoMatchingEnabled()).thenAnswer((_) async => false);
+      when(() => mockBackupRepository.externalVideoMatchingEnabled()).thenAnswer((_) async => false);
       when(() => mockBackupRepository.markIfUnsupported(refused.id, '.djvu')).thenAnswer((_) async => true);
       when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);
       final uploaded = captureOriginalFileNames();

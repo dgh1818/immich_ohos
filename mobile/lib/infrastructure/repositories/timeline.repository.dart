@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
 import 'package:immich_mobile/data/db/main/table/local/asset.dart';
@@ -10,9 +12,12 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/map.model.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
 import 'package:immich_mobile/domain/services/timeline.service.dart';
+import 'package:immich_mobile/infrastructure/repositories/external_photo_pairing.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/external_video_pairing.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/map.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/timeline.repository.drift.dart';
 import 'package:intl/intl.dart';
+import 'package:logging/logging.dart';
 import 'package:stream_transform/stream_transform.dart';
 
 @DriftAccessor()
@@ -33,31 +38,174 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
         .map((users) => users..add(userId));
   }
 
-  TimelineQuery main(List<String> userIds, GroupAssetsBy groupBy) => (
-    bucketSource: () => _watchMainBucket(userIds, groupBy: groupBy),
-    assetSource: (offset, count) => _getMainBucketAssets(userIds, offset: offset, count: count),
-    origin: TimelineOrigin.main,
-  );
+  TimelineQuery main(
+    List<String> userIds,
+    GroupAssetsBy groupBy, {
+    String? weakPairOwnerId,
+    bool matchVideos = true,
+    bool matchPhotos = false,
+  }) {
+    var weakLocalIdsJson = '[]';
+    var localMotionPairsJson = '{}';
+    var weakRemoteIds = <String>{};
+    int? loggedMatchCount;
+    final canPair = weakPairOwnerId != null && userIds.contains(weakPairOwnerId);
+    final pairVideos = canPair && matchVideos;
+    final pairPhotos = canPair && matchPhotos;
+    var pairingLoaded = !pairVideos && !pairPhotos;
+    var bucketListeners = 0;
+    void updateMatches(List<({String localId, String remoteId, bool keepLocal})> matches) {
+      final weakLocalIds = <String>{};
+      final hiddenRemoteIds = <String, String>{};
+      final visibleRemoteIds = <String>{};
+      for (final match in matches) {
+        if (match.keepLocal || !weakLocalIds.add(match.localId)) {
+          hiddenRemoteIds[match.remoteId] = match.localId;
+        } else {
+          visibleRemoteIds.add(match.remoteId);
+        }
+      }
+      weakLocalIdsJson = jsonEncode(weakLocalIds.toList());
+      localMotionPairsJson = jsonEncode(hiddenRemoteIds);
+      weakRemoteIds = visibleRemoteIds;
+      pairingLoaded = true;
+      if (loggedMatchCount != matches.length) {
+        Logger('TimelineRepository').info('External media matches: ${matches.length} (metadata only)');
+        loggedMatchCount = matches.length;
+      }
+    }
 
-  Stream<List<Bucket>> _watchMainBucket(List<String> userIds, {GroupAssetsBy groupBy = GroupAssetsBy.day}) {
+    Stream<List<Bucket>> pairedBuckets() async* {
+      bucketListeners++;
+      try {
+        Stream<List<({String localId, String remoteId, bool keepLocal})>> matches() async* {
+          // Show the existing timeline while metadata matching runs in the background.
+          yield [];
+          yield* _watchWeakExternalMedia(weakPairOwnerId!, userIds, videos: pairVideos, photos: pairPhotos);
+        }
+
+        yield* matches().switchMap((matches) {
+          updateMatches(matches);
+          return _watchMainBucket(
+            userIds,
+            groupBy: groupBy,
+            weakLocalIdsJson: weakLocalIdsJson,
+            localMotionPairsJson: localMotionPairsJson,
+          );
+        });
+      } finally {
+        bucketListeners--;
+      }
+    }
+
+    return (
+      bucketSource: () => pairVideos || pairPhotos ? pairedBuckets() : _watchMainBucket(userIds, groupBy: groupBy),
+      assetSource: (offset, count) async {
+        if ((pairVideos || pairPhotos) && (!pairingLoaded || bucketListeners == 0)) {
+          final matches = await _watchWeakExternalMedia(
+            weakPairOwnerId,
+            userIds,
+            videos: pairVideos,
+            photos: pairPhotos,
+          ).first;
+          if (!pairingLoaded || bucketListeners == 0) {
+            updateMatches(matches);
+          }
+        }
+        return _getMainBucketAssets(
+          userIds,
+          offset: offset,
+          count: count,
+          weakLocalIdsJson: weakLocalIdsJson,
+          localMotionPairsJson: localMotionPairsJson,
+          weakRemoteIds: weakRemoteIds,
+        );
+      },
+      origin: TimelineOrigin.main,
+    );
+  }
+
+  /// Display-only association. Never writes a checksum or local/remote link.
+  /// Metadata cannot prove that two files have identical bytes.
+  Stream<List<({String localId, String remoteId, bool keepLocal})>> _watchWeakExternalMedia(
+    String ownerId,
+    List<String> timelineUsers, {
+    required bool videos,
+    required bool photos,
+  }) {
+    final pairing = ExternalVideoPairingRepository(_db);
+    final videoRows = videos ? pairing.watchMatches(ownerId, timelineUsers: timelineUsers) : Stream.value(<QueryRow>[]);
+    final photoRows = photos
+        ? ExternalPhotoPairingRepository(
+            _db,
+          ).watchPhotoMatches(ownerId, timelineUsers: timelineUsers, includeLocalMotionWithoutRemoteVideo: true)
+        : Stream.value(<QueryRow>[]);
+    return videoRows
+        .combineLatest(
+          photoRows,
+          (videos, photos) => [
+            ...videos.map(
+              (row) =>
+                  (localId: row.read<String>('local_id'), remoteId: row.read<String>('remote_id'), keepLocal: false),
+            ),
+            ...photos.map(
+              (row) => (
+                localId: row.read<String>('local_id'),
+                remoteId: row.read<String>('remote_id'),
+                keepLocal: row.read<int>('local_live') == 1 && row.readNullable<String>('video_id') == null,
+              ),
+            ),
+          ],
+        )
+        .distinct(const ListEquality<({String localId, String remoteId, bool keepLocal})>().equals)
+        .throttle(const Duration(milliseconds: 500), trailing: true);
+  }
+
+  Stream<List<Bucket>> _watchMainBucket(
+    List<String> userIds, {
+    GroupAssetsBy groupBy = GroupAssetsBy.day,
+    String weakLocalIdsJson = '[]',
+    String localMotionPairsJson = '{}',
+  }) {
     if (groupBy == GroupAssetsBy.none || groupBy == GroupAssetsBy.auto) {
       throw UnsupportedError("$groupBy is not supported for watchMainBucket");
     }
 
-    return _db.mergedAssetDrift.mergedBucket(userIds: userIds, groupBy: groupBy.index).map((row) {
-      final date = row.bucketDate!.truncateDate(groupBy);
-      return TimeBucket(date: date, assetCount: row.assetCount);
-    }).watch();
+    return _db.mergedAssetDrift
+        .mergedBucket(
+          userIds: userIds,
+          groupBy: groupBy.index,
+          weakLocalIdsJson: weakLocalIdsJson,
+          localMotionPairsJson: localMotionPairsJson,
+        )
+        .map((row) {
+          final date = row.bucketDate!.truncateDate(groupBy);
+          return TimeBucket(date: date, assetCount: row.assetCount);
+        })
+        .watch();
   }
 
-  Future<List<BaseAsset>> _getMainBucketAssets(List<String> userIds, {required int offset, required int count}) {
+  Future<List<BaseAsset>> _getMainBucketAssets(
+    List<String> userIds, {
+    required int offset,
+    required int count,
+    required String weakLocalIdsJson,
+    required String localMotionPairsJson,
+    required Set<String> weakRemoteIds,
+  }) {
     return _db.mergedAssetDrift
-        .mergedAsset(userIds: userIds, limit: (_) => Limit(count, offset))
+        .mergedAsset(
+          userIds: userIds,
+          weakLocalIdsJson: weakLocalIdsJson,
+          localMotionPairsJson: localMotionPairsJson,
+          limit: (_) => Limit(count, offset),
+        )
         .map(
           (row) => row.remoteId != null && row.ownerId != null
               ? RemoteAsset(
                   id: row.remoteId!,
                   localId: row.localId,
+                  isWeaklyMatched: weakRemoteIds.contains(row.remoteId),
                   name: row.name,
                   ownerId: row.ownerId!,
                   checksum: row.checksum,

@@ -112,7 +112,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         Logger("BackupPage").warning("Remote sync did not complete successfully, skipping backup");
         return;
       }
-      await backupNotifier.startForegroundBackup(currentUser.id);
+      await backupNotifier.startForegroundBackup(currentUser.id, remoteSyncComplete: true);
     }
 
     Future<void> stopBackup() async {
@@ -153,6 +153,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   const _TotalCard(),
                   const _BackupCard(),
                   const _RemainderCard(),
+                  const _ExternalVideoMatchCard(),
                   const Divider(),
                   BackupToggleButton(
                     onStart: () async => await startBackup(),
@@ -552,6 +553,23 @@ class _RemainderCard extends ConsumerWidget {
   }
 }
 
+class _ExternalVideoMatchCard extends ConsumerWidget {
+  const _ExternalVideoMatchCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final matched = ref.watch(backupProvider.select((state) => state.weakMatchedCount));
+    if (matched == 0) {
+      return const SizedBox.shrink();
+    }
+    return BackupInfoCard(
+      title: context.t.backup_external_video_match_title,
+      subtitle: context.t.backup_external_video_match_subtitle,
+      info: matched.toString(),
+    );
+  }
+}
+
 class _PreparingStatus extends ConsumerStatefulWidget {
   const _PreparingStatus();
 
@@ -601,7 +619,12 @@ class _PreparingStatusState extends ConsumerState {
     final syncStatus = ref.watch(syncStatusProvider);
     final remainderCount = ref.watch(backupProvider.select((p) => p.remainderCount));
     final processingCount = ref.watch(backupProvider.select((p) => p.processingCount));
-    final readyForUploadCount = remainderCount - processingCount;
+    final weakMatched = ref.watch(backupProvider.select((p) => p.weakMatchedCount));
+    final weakProcessing = ref.watch(backupProvider.select((p) => p.weakMatchedProcessingCount));
+    final readyForUploadCount = (remainderCount - processingCount - weakMatched + weakProcessing).clamp(
+      0,
+      remainderCount,
+    );
 
     ref.listen<int>(backupProvider.select((p) => p.processingCount), (previous, next) {
       if (next > 0 && _pollingTimer == null) {

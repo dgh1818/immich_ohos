@@ -595,6 +595,36 @@ class NativeSyncApiOhos {
     }
   }
 
+  Future<Map<String, List<int>>> getPhotoSizes(List<String> assetIds, List<String> stillAssetIds) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.immich_mobile.NativeSyncApiOhos.getPhotoSizes$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[assetIds, stillAssetIds]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else if (pigeonVar_replyList[0] == null) {
+      throw PlatformException(
+        code: 'null-error',
+        message: 'Host platform returned null value for non-null return value.',
+      );
+    } else {
+      // Pigeon 26.1.5 does not cast nested lists decoded by StandardMessageCodec.
+      return (pigeonVar_replyList[0] as Map<Object?, Object?>).map(
+        (key, value) => MapEntry(key! as String, (value! as List<Object?>).cast<int>()),
+      );
+    }
+  }
+
   Future<List<HashResult>> hashAssets(List<String> assetIds, {bool allowNetworkAccess = false}) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.immich_mobile.NativeSyncApiOhos.hashAssets$pigeonVar_messageChannelSuffix';

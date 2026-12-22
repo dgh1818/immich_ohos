@@ -2,21 +2,39 @@ import { RemoteImageApiOhos, Result } from './RemoteImages.g';
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import nativeBuffer, { INITIAL_BUFFER_SIZE, NativeByteBuffer } from '../../utils/native_buffer';
+import { taskpool } from '@kit.ArkTS';
+import nativeBuffer, { DecodedImage, INITIAL_BUFFER_SIZE, NativeByteBuffer } from '../../utils/native_buffer';
 import { URLSessionManager } from '../core/URLSessionManager';
 
 const MAX_REMOTE_IMAGE_REQUESTS = 6;
+const JXL_MIME = /^\s*image\/jxl\s*(;|$)/i;
+const MAX_PENDING_JXL_BYTES = 64 * 1024 * 1024;
+
+@Concurrent
+function decodeInCore(data: ArrayBuffer | number, length: number, width: number, height: number,
+  flag: number): DecodedImage | undefined {
+  return nativeBuffer.decodeImage(data, length, width, height, flag);
+}
 
 interface RemoteRequestState {
   request: http.HttpRequest;
+  closed?: boolean;
   cancelled: boolean;
   buffer?: NativeByteBuffer;
+  cancelStream?: () => void;
+  resumeDecode?: (ready: boolean) => void;
+  decodeFlag?: number;
+  isJxl?: boolean;
 }
 
 export class RemoteImagesImpl extends RemoteImageApiOhos {
   private requestMap = new Map<number, RemoteRequestState>();
   private activeRequests = 0;
   private pendingRequests: Array<() => void> = [];
+  // NativeCore parallelizes one image internally. Keep waiting inputs out of TaskPool.
+  private decoding = false;
+  private pendingDecodes: RemoteRequestState[] = [];
+  private pendingBytes = 0;
   private ctx?: common.Context;
 
   private static toNativeBuffer(buffer: ArrayBuffer, label: string): number {
@@ -53,35 +71,78 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
     url: string,
     requestId: number,
     preferEncoded: boolean,
-    _width: number,
-    _height: number,
+    width: number | undefined,
+    height: number | undefined,
     result: Result<Map<string, Object>>
   ) {
     const request = http.createHttp();
     const state: RemoteRequestState = { request, cancelled: false };
     this.requestMap.set(requestId, state);
 
-    const options: http.HttpRequestOptions = {
-      method: http.RequestMethod.GET,
-      expectDataType: http.HttpDataType.ARRAY_BUFFER,
-      // allow responses larger than default 5MB limit
-      maxLimit: 64 * 1024 * 1024,
-    };
-    URLSessionManager.applyToOptions(this.ctx, options, url);
-
-    let slotAcquired = false;
+    let acquired = false;
     try {
-      await this.acquireRequestSlot();
-      slotAcquired = true;
-
-      if (state.cancelled) {
-        return result.success(new Map<string, Object>());
+      let image = await this.fetchImage(url, state);
+      if (state.isJxl && !state.cancelled) {
+        if (this.decoding) {
+          // Overflow keeps only the request. Re-fetch once at its turn if still visible.
+          let bytes = (image.get('capacity') ?? image.get('length')) as number;
+          if (this.pendingBytes + bytes > MAX_PENDING_JXL_BYTES) {
+            const pointer = image.get('pointer') as number | undefined;
+            if (pointer) {
+              nativeBuffer.free(pointer);
+            }
+            image.clear();
+            bytes = 0;
+          }
+          this.pendingBytes += bytes;
+          acquired = await new Promise<boolean>((resolve) => {
+            state.resumeDecode = resolve;
+            this.pendingDecodes.push(state);
+          });
+          this.pendingBytes -= bytes;
+          if (acquired && !state.cancelled && image.size === 0) {
+            state.request = http.createHttp();
+            state.closed = false;
+            state.isJxl = false;
+            image = await this.fetchImage(url, state);
+          }
+        } else {
+          this.decoding = true;
+          acquired = true;
+        }
       }
-      const encoded = this.usesMtlsFetcher()
-        ? await this.requestEncodedInStream(url, state, options)
-        : await this.requestEncoded(url, state, options);
+      // Flutter cannot decode JPEG XL, including when preferEncoded was requested.
+      if (state.isJxl && !state.cancelled) {
+        const data = image.get('data') as ArrayBuffer | undefined;
+        const pointer = image.get('pointer') as number | undefined;
+        try {
+          state.decodeFlag = RemoteImagesImpl.toNativeBuffer(new ArrayBuffer(1), 'cancel flag');
+          const task = new taskpool.Task(decodeInCore, data ?? (pointer as number), image.get('length') as number,
+            width ?? 0, height ?? 0, state.decodeFlag);
+          if (data) {
+            task.setTransferList([data]);
+          }
+          const decoded = await taskpool.execute(task) as DecodedImage | undefined;
+          if (!decoded) {
+            throw new Error('Failed to decode image/jxl');
+          }
+          image.clear();
+          image.set('pointer', decoded.pointer);
+          image.set('width', decoded.width);
+          image.set('height', decoded.height);
+          image.set('rowBytes', decoded.width * 4);
+        } finally {
+          if (pointer) {
+            nativeBuffer.free(pointer);
+          }
+          if (state.decodeFlag) {
+            nativeBuffer.free(state.decodeFlag);
+            state.decodeFlag = undefined;
+          }
+        }
+      }
       if (state.cancelled) {
-        const pointer = encoded.get('pointer') as number | undefined;
+        const pointer = image.get('pointer') as number | undefined;
         if (pointer !== undefined && pointer !== 0) {
           try {
             nativeBuffer.free(pointer);
@@ -89,7 +150,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
         }
         return result.success(new Map<string, Object>());
       }
-      return result.success(encoded);
+      return result.success(image);
     } catch (e) {
       if (state.cancelled) {
         this.cleanupBuffer(state);
@@ -97,11 +158,42 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
       }
       return result.error(e as BusinessError);
     } finally {
-      if (slotAcquired) {
-        this.releaseRequestSlot();
+      if (acquired) {
+        const next = this.pendingDecodes.shift();
+        if (next) {
+          next.resumeDecode?.(true);
+          next.resumeDecode = undefined;
+        } else {
+          this.decoding = false;
+        }
       }
-      request.destroy();
-      this.requestMap.delete(requestId);
+      if (this.requestMap.get(requestId) === state) {
+        this.requestMap.delete(requestId);
+      }
+    }
+  }
+
+  private async fetchImage(url: string, state: RemoteRequestState): Promise<Map<string, Object>> {
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      usingCache: false,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER,
+      // allow responses larger than default 5MB limit
+      maxLimit: 64 * 1024 * 1024,
+    };
+    await this.acquireRequestSlot();
+    try {
+      if (state.cancelled) {
+        return new Map<string, Object>();
+      }
+      URLSessionManager.applyToOptions(this.ctx, options, url);
+      return this.usesMtlsFetcher()
+        ? await this.requestEncodedInStream(url, state, options)
+        : await this.requestEncoded(url, state, options);
+    } finally {
+      // Like Cronet and URLSession, finish the fetch before queueing CPU work.
+      this.closeRequest(state);
+      this.releaseRequestSlot();
     }
   }
 
@@ -110,29 +202,27 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
     state: RemoteRequestState,
     options: http.HttpRequestOptions,
   ): Promise<Map<string, Object>> {
-    let responseCode = 0;
-    let resultBuffer: ArrayBuffer | undefined = undefined;
-    try {
-      const response = await state.request.request(url, options);
-      responseCode = response.responseCode;
-      URLSessionManager.updateFromResponse(this.ctx, url, response.header as Object | undefined);
-      resultBuffer = response.result as ArrayBuffer;
-    } catch (error) {
-      throw error as Error;
-    }
-
-    if (responseCode < 200 || responseCode > 299) {
-      throw new Error(RemoteImagesImpl.formatHttpError(responseCode, resultBuffer));
-    }
+    const response = await state.request.request(url, options);
+    const responseCode = response.responseCode;
     if (state.cancelled) {
       return new Map<string, Object>();
+    }
+    URLSessionManager.updateFromResponse(this.ctx, url, response.header as Object | undefined);
+    const resultBuffer = response.result as ArrayBuffer;
+    if (responseCode < 200 || responseCode > 299) {
+      throw new Error(RemoteImagesImpl.formatHttpError(responseCode, resultBuffer));
     }
     if (!resultBuffer || resultBuffer.byteLength <= 0) {
       throw new Error('HTTP result is empty/detached (byteLength == 0)');
     }
 
     const encoded = new Map<string, Object>();
-    encoded.set('pointer', RemoteImagesImpl.toNativeBuffer(resultBuffer, 'encoded remote image'));
+    state.isJxl = RemoteImagesImpl.isJxl(response.header);
+    if (state.isJxl) {
+      encoded.set('data', resultBuffer);
+    } else {
+      encoded.set('pointer', RemoteImagesImpl.toNativeBuffer(resultBuffer, 'encoded remote image'));
+    }
     encoded.set('length', resultBuffer.byteLength);
     return encoded;
   }
@@ -152,9 +242,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
           return;
         }
         settled = true;
-        try {
-          state.request.destroy();
-        } catch (_) {}
+        this.closeRequest(state);
         reject(error);
       };
 
@@ -162,6 +250,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
         if (settled || state.cancelled) {
           return;
         }
+        state.isJxl = RemoteImagesImpl.isJxl(headerObj);
         URLSessionManager.updateFromResponse(this.ctx, url, headerObj);
       });
 
@@ -182,13 +271,14 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
         }
       });
 
-      state.request.on('dataEnd', () => {
+      state.cancelStream = () => {
         if (settled) {
           return;
         }
         settled = true;
         resolve();
-      });
+      };
+      state.request.on('dataEnd', state.cancelStream);
     });
     streamDone.catch(() => {});
 
@@ -228,6 +318,9 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
     const encoded = new Map<string, Object>();
     encoded.set('pointer', buffer.pointer);
     encoded.set('length', buffer.offset);
+    if (state.isJxl) {
+      encoded.set('capacity', buffer.capacity);
+    }
     buffer.pointer = 0;
     buffer.capacity = 0;
     buffer.offset = 0;
@@ -240,11 +333,29 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
       return;
     }
     state.cancelled = true;
+    if (state.resumeDecode) {
+      this.pendingDecodes.splice(this.pendingDecodes.indexOf(state), 1);
+      state.resumeDecode(false);
+      state.resumeDecode = undefined;
+    }
+    if (state.decodeFlag) {
+      nativeBuffer.cancelDecode(state.decodeFlag);
+    }
+    state.cancelStream?.();
+    this.closeRequest(state);
+    this.cleanupBuffer(state);
+    this.requestMap.delete(requestId);
+  }
+
+  private closeRequest(state: RemoteRequestState): void {
+    if (state.closed) {
+      return;
+    }
+    state.closed = true;
+    state.cancelStream = undefined;
     try {
       state.request.destroy();
     } catch (_) {}
-    this.cleanupBuffer(state);
-    this.requestMap.delete(requestId);
   }
 
   override clearCache(result: Result<number>) {
@@ -280,6 +391,19 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
       return;
     }
     this.activeRequests = Math.max(0, this.activeRequests - 1);
+  }
+
+  private static isJxl(headers?: Object): boolean {
+    if (!headers) {
+      return false;
+    }
+    const record = headers as Record<string, Object>;
+    const type = record['content-type'] ?? record['Content-Type'];
+    if (typeof type === 'string') {
+      return JXL_MIME.test(type);
+    }
+    return URLSessionManager.extractHeaderValues(headers, 'content-type')
+      .some((value: string) => JXL_MIME.test(value));
   }
 
   private usesMtlsFetcher(): boolean {
