@@ -226,7 +226,11 @@ class BackgroundUploadService {
   ///
   /// Finds backup candidates, builds upload tasks, and enqueues them
   /// for background processing.
-  Future<void> uploadBackupCandidates(String userId, {bool remoteSyncComplete = false}) async {
+  Future<void> uploadBackupCandidates(
+    String userId, {
+    bool remoteSyncComplete = false,
+    Completer<void>? cancellation,
+  }) async {
     // OHOS shares the plugin cache with foreground uploads. Only delete files owned by each task.
     if (Platform.operatingSystem != 'ohos') {
       await _storageRepository.clearCache();
@@ -251,10 +255,10 @@ class BackgroundUploadService {
 
     try {
       for (final asset in batch) {
-        if (shouldAbortQueuingTasks) {
+        if (shouldAbortQueuingTasks || cancellation?.isCompleted == true) {
           break;
         }
-        final task = await getUploadTask(asset);
+        final task = await getUploadTask(asset, cancellation: cancellation);
         if (task != null) {
           tasks.add(task);
         }
@@ -264,6 +268,13 @@ class BackgroundUploadService {
         await _deleteUploadCopies(task);
       }
       rethrow;
+    }
+
+    if (cancellation?.isCompleted == true) {
+      for (final task in tasks) {
+        await _deleteUploadCopies(task);
+      }
+      return;
     }
 
     // A sync or settings change may have happened while file handles were
@@ -288,7 +299,7 @@ class BackgroundUploadService {
       }
     }
 
-    if (tasks.isNotEmpty && !shouldAbortQueuingTasks) {
+    if (tasks.isNotEmpty && !shouldAbortQueuingTasks && cancellation?.isCompleted != true) {
       _logger.info("Enqueuing ${tasks.length} background upload tasks");
       await enqueueTasks(tasks);
     } else {
@@ -489,7 +500,12 @@ class BackgroundUploadService {
   }
 
   @visibleForTesting
-  Future<UploadTask?> getUploadTask(LocalAsset asset, {String group = kBackupGroup, int? priority}) async {
+  Future<UploadTask?> getUploadTask(
+    LocalAsset asset, {
+    String group = kBackupGroup,
+    int? priority,
+    Completer<void>? cancellation,
+  }) async {
     final entity = await _storageRepository.getAssetEntityForAsset(asset);
     if (entity == null) {
       _logger.warning("Asset entity not found for ${asset.id} - ${asset.name}");
@@ -506,7 +522,25 @@ class BackgroundUploadService {
     /// and the higher priority group for the photo file because the video file is already uploaded.
 
     if (entity.isLivePhoto) {
-      file = await _storageRepository.getMotionFileForAsset(asset);
+      if (CurrentPlatform.isOhos) {
+        if (cancellation?.isCompleted == true) {
+          return null;
+        }
+        try {
+          file = await _storageRepository.loadOhosMotionFile(entity, abortTrigger: cancellation?.future);
+          if (cancellation?.isCompleted == true) {
+            if (file != null) {
+              await deleteOhosUploadCache(file);
+            }
+            return null;
+          }
+        } catch (error, stack) {
+          _logger.severe('Motion extraction failed for ${asset.id}', error, stack);
+          return null;
+        }
+      } else {
+        file = await _storageRepository.getMotionFileForAsset(asset);
+      }
     } else {
       file = await _storageRepository.getFileForAsset(asset.id);
     }

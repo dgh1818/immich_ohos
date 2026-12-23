@@ -10,6 +10,7 @@ import 'package:immich_mobile/data/db/main/database.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/platform/connectivity_api.g.dart';
@@ -133,7 +134,7 @@ void main() {
       verifyZeroInteractions(mockUploadRepository);
     });
 
-    for (final failure in ['none', 'extract', 'upload', 'existing', 'manual', 'stillFailed']) {
+    for (final failure in ['none', 'extract', 'upload', 'existing', 'manual', 'timeout', 'stillFailed']) {
       test('OHOS falls back to the still after one extraction failure ($failure)', () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -151,6 +152,7 @@ void main() {
           _,
         ) async {
           attempts++;
+          if (failure == 'timeout') throw TimeoutException('motion');
           if (failure == 'manual') {
             throw PlatformException(code: 'live photo error', message: 'Permission denied');
           }
@@ -183,7 +185,9 @@ void main() {
         final errors = <String>[];
         final progress = <double>[];
         var stillUploaded = false;
+        final stages = <String>[];
         final callbacks = UploadCallbacks(
+          onMotionStage: stages.add,
           onProgress: (id, name, bytes, total) => progress.add(bytes / total),
           onStillUploaded: (id, message) {
             stillUploaded = true;
@@ -198,26 +202,41 @@ void main() {
         }
         verifyNever(() => entity.originFile);
         final complete = failure == 'none';
+        final t = StaticTranslations.instance;
+        expect(stages, [
+          t.ohos_backup_read_photo,
+          t.ohos_backup_extract_video,
+          if (complete || failure == 'upload') t.ohos_backup_upload_video,
+          if (failure != 'upload' && failure != 'existing') t.ohos_backup_upload_photo,
+          if (complete) t.ohos_backup_save_result,
+        ]);
         expect(attempts, 1);
         expect(errors, complete ? isEmpty : hasLength(1));
         expect(calls.map((call) => call[#file]), [
           if (complete || failure == 'upload') motion,
-          if (complete || failure == 'extract' || failure == 'manual' || failure == 'stillFailed') still,
+          if (complete ||
+              failure == 'extract' ||
+              failure == 'timeout' ||
+              failure == 'manual' ||
+              failure == 'stillFailed')
+            still,
         ]);
-        expect(stillUploaded, failure == 'extract' || failure == 'manual');
+        expect(stillUploaded, failure == 'extract' || failure == 'timeout' || failure == 'manual');
         if (failure == 'stillFailed') {
           expect(errors.single, 'failed');
         }
         if (failure == 'existing') {
           expect(errors.single, contains('ohos_backup_still_exists'));
         }
-        if (failure == 'extract' || failure == 'manual') {
+        if (failure == 'extract' || failure == 'timeout' || failure == 'manual') {
           expect(progress, [0.25]);
           expect(calls.single[#livePhotoContentIdentifier], isNull);
           expect(calls.single[#fields], isNot(contains('livePhotoVideoId')));
           expect(errors.single, contains('ohos_backup_still_only'));
           if (failure == 'manual') {
             expect(errors.single, contains('Permission denied'));
+          } else if (failure == 'timeout') {
+            expect(errors.single, contains(t.ohos_backup_extract_timeout));
           }
         }
         if (complete) {
@@ -400,8 +419,9 @@ void main() {
       when(() => mockStorageRepository.getFileForAsset(accepted.id)).thenAnswer((_) async => File('/path/IMG_1.JPG'));
       when(() => mockAssetMediaRepository.getOriginalFilename(refused.id)).thenAnswer((_) async => 'AAAAA');
       when(() => mockAssetMediaRepository.getOriginalFilename(accepted.id)).thenAnswer((_) async => 'IMG_1.JPG');
-      when(() => mockBackupRepository.getCandidates('user', applyExternalMatching: true))
-          .thenAnswer((_) async => [refused, accepted]);
+      when(
+        () => mockBackupRepository.getCandidates('user', applyExternalMatching: true),
+      ).thenAnswer((_) async => [refused, accepted]);
       when(() => mockBackupRepository.externalPhotoMatchingEnabled()).thenAnswer((_) async => false);
       when(() => mockBackupRepository.externalVideoMatchingEnabled()).thenAnswer((_) async => false);
       when(() => mockBackupRepository.markIfUnsupported(refused.id, '.djvu')).thenAnswer((_) async => true);

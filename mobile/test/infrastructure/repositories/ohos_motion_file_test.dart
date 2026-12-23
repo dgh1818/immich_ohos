@@ -49,16 +49,20 @@ void main() {
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-  test('motion reads wait for the system result without an application timeout', () {
+  test('motion extraction times out after 30s without waiting for native cancellation', () {
     fakeAsync((clock) {
-      final results = <File?>[];
-      unawaited(storage.loadOhosMotionFile(entity).then(results.add));
-      clock.elapse(const Duration(minutes: 5));
+      final results = <Object?>[];
+      unawaited(storage.loadOhosMotionFile(entity).then<void>(results.add, onError: results.add));
+      clock.elapse(const Duration(seconds: 29));
       expect(results, isEmpty);
       expect(cancelled, isEmpty);
-      reads.single.complete(null);
+      clock.elapse(const Duration(seconds: 1));
+      expect(results.single, isA<TimeoutException>());
+      expect(cancelled, [requested.single]);
+      reads.single.completeError(StateError('late callback'));
       clock.flushMicrotasks();
-      expect(results, [null]);
+      expect(results, hasLength(1));
+      expect(clock.nonPeriodicTimerCount, 0);
     });
   });
 

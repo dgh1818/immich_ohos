@@ -772,7 +772,11 @@ class BackupNotifier extends StateNotifier<BackupState> {
         return;
       }
       _logger.info("No pending tasks, starting new upload");
-      return _backgroundUploadService.uploadBackupCandidates(userId, remoteSyncComplete: true);
+      return _backgroundUploadService.uploadBackupCandidates(
+        userId,
+        remoteSyncComplete: true,
+        cancellation: CurrentPlatform.isOhos ? cancellation : null,
+      );
     }
 
     _logger.info("Resuming upload ${tasks.length} assets");

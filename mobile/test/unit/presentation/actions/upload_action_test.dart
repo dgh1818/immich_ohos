@@ -161,6 +161,44 @@ void main() {
       expect(find.text(StaticTranslations.instance.uploading), findsNothing);
     });
 
+    testWidgets('shows the motion stage without stale progress when switching files', (tester) async {
+      final asset = LocalAssetFactory.create();
+      final gate = Completer<void>();
+      late UploadCallbacks callbacks;
+      when(
+        () => uploadService.uploadManual(
+          any(),
+          cancelToken: any(named: 'cancelToken'),
+          callbacks: any(named: 'callbacks'),
+        ),
+      ).thenAnswer((invocation) async {
+        callbacks = invocation.namedArguments[#callbacks] as UploadCallbacks;
+        await gate.future;
+        callbacks.onSuccess?.call(asset.id, asset.id);
+      });
+      await pumpUpload(tester, {asset}, showProgress: true);
+      await tester.tap(find.byType(ImmichIconButton));
+      await tester.pump();
+      callbacks.onMotionStage!(StaticTranslations.instance.ohos_backup_extract_video);
+      await tester.pump();
+      expect(find.textContaining('00:30'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('00:29'), findsOneWidget);
+      callbacks.onMotionStage!('Video');
+      await tester.pump();
+      expect(find.text('Video'), findsOneWidget);
+      expect(find.text('0%'), findsNothing);
+      callbacks.onProgress!(asset.id, 'live.mp4', 50, 100);
+      await tester.pump();
+      expect(find.text('50%'), findsOneWidget);
+      callbacks.onMotionStage!('Photo');
+      await tester.pump();
+      expect(find.text('Photo'), findsOneWidget);
+      expect(find.text('50%'), findsNothing);
+      gate.complete();
+      await settleUpload(tester);
+    });
+
     testWidgets('shows no dialog when not asked to', (tester) async {
       final asset = LocalAssetFactory.create();
       answerUploadWith(succeeded: {asset.id});

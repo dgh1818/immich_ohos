@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -111,6 +112,60 @@ void main() {
       verify(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).called(1);
     });
 
+    test('OHOS worker cancellation releases a pending motion read and stops the batch', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final asset = LocalAssetStub.image1;
+      final next = LocalAssetStub.image2;
+      final entity = MockAssetEntity();
+      final cancellation = Completer<void>();
+      final started = Completer<void>();
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(
+        () => mockBackupRepository.getCandidates('user', applyExternalMatching: true, remoteSyncComplete: true),
+      ).thenAnswer((_) async => [asset, next]);
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancellation.future)).thenAnswer((
+        _,
+      ) async {
+        started.complete();
+        await cancellation.future;
+        return null;
+      });
+      final batch = sut.uploadBackupCandidates('user', remoteSyncComplete: true, cancellation: cancellation);
+      await started.future;
+      cancellation.complete();
+      await batch;
+      verifyNever(() => mockStorageRepository.getAssetEntityForAsset(next));
+      verifyNever(() => mockUploadRepository.enqueueBackgroundAll(any()));
+    });
+
+    test('OHOS cleans the extracted video when cancellation races with the gallery callback', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      final cancellation = Completer<void>();
+      final cache = await Directory('test/photo_manager/movingPhoto').create(recursive: true);
+      final directory = await cache.createTemp('cancel-');
+      addTearDown(() async {
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      final file = await File('${directory.path}/motion.mp4').create();
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancellation.future)).thenAnswer((
+        _,
+      ) async {
+        cancellation.complete();
+        return file;
+      });
+      expect(await sut.getUploadTask(asset, cancellation: cancellation), isNull);
+      expect(await directory.exists(), isFalse);
+      verifyNever(() => mockAssetMediaRepository.getOriginalFilename(asset.id));
+    });
+
     test('OHOS skips the background task when motion extraction fails', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -118,9 +173,9 @@ void main() {
       final entity = MockAssetEntity();
       when(() => entity.isLivePhoto).thenReturn(true);
       when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
-      when(() => mockStorageRepository.getMotionFileForAsset(asset)).thenAnswer((_) async => null);
+      when(() => mockStorageRepository.loadOhosMotionFile(entity)).thenAnswer((_) async => null);
       expect(await sut.getUploadTask(asset), isNull);
-      verify(() => mockStorageRepository.getMotionFileForAsset(asset)).called(1);
+      verify(() => mockStorageRepository.loadOhosMotionFile(entity)).called(1);
       verifyNever(() => mockStorageRepository.getFileForAsset(asset.id));
     });
 
@@ -133,7 +188,7 @@ void main() {
       final still = File('/gallery/live.jpg');
       when(() => entity.isLivePhoto).thenReturn(true);
       when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
-      when(() => mockStorageRepository.getMotionFileForAsset(asset)).thenAnswer((_) async => video);
+      when(() => mockStorageRepository.loadOhosMotionFile(entity)).thenAnswer((_) async => video);
       when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => still);
       when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => 'live.jpg');
 

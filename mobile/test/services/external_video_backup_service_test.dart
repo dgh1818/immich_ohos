@@ -56,8 +56,12 @@ class RecordingBackgroundUploadService extends BackgroundUploadService {
   final preparedStills = <String>[];
 
   @override
-  Future<UploadTask?> getUploadTask(LocalAsset asset, {String group = kBackupGroup, int? priority}) async =>
-      UploadTask(taskId: asset.id, url: 'https://example.invalid', filename: asset.name, group: group);
+  Future<UploadTask?> getUploadTask(
+    LocalAsset asset, {
+    String group = kBackupGroup,
+    int? priority,
+    Completer<void>? cancellation,
+  }) async => UploadTask(taskId: asset.id, url: 'https://example.invalid', filename: asset.name, group: group);
 
   @override
   Future<UploadTask?> getLivePhotoUploadTask(

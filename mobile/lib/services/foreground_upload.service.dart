@@ -35,8 +35,16 @@ class UploadCallbacks {
   final void Function(String id, String errorMessage)? onError;
   final void Function(String id, String message)? onStillUploaded;
   final void Function(String id, double progress)? onICloudProgress;
+  final void Function(String stage)? onMotionStage;
 
-  const UploadCallbacks({this.onProgress, this.onSuccess, this.onError, this.onStillUploaded, this.onICloudProgress});
+  const UploadCallbacks({
+    this.onProgress,
+    this.onSuccess,
+    this.onError,
+    this.onStillUploaded,
+    this.onICloudProgress,
+    this.onMotionStage,
+  });
 }
 
 final foregroundUploadServiceProvider = Provider((ref) {
@@ -348,7 +356,43 @@ class ForegroundUploadService {
     String? motionError;
     File? cloudDownload;
 
+    Timer? stall;
+    String? stage;
+    int sent = 0;
+    int total = 0;
+    const interval = Duration(seconds: 30);
+    late DateTime lastProgress;
+    void reportStall() {
+      if (cancelToken?.isCompleted == true) return;
+      final remaining = interval - DateTime.now().difference(lastProgress);
+      if (remaining > Duration.zero) {
+        stall = Timer(remaining, reportStall);
+      } else {
+        stall = null;
+        _logger.severe('OHOS motion stalled for 30s: $stage, progress=$sent/$total');
+      }
+    }
+
+    void beginStage(String label) {
+      stall?.cancel();
+      stage = label;
+      sent = total = 0;
+      lastProgress = DateTime.now();
+      // Extraction already has its own deadline and error log.
+      if (label != t.ohos_backup_extract_video) stall = Timer(interval, reportStall);
+      callbacks.onMotionStage?.call(label);
+    }
+
+    void trackProgress(int bytes, int size) {
+      if (bytes == sent) return;
+      sent = bytes;
+      total = size;
+      lastProgress = DateTime.now();
+      stall ??= Timer(interval, reportStall);
+    }
+
     try {
+      if (CurrentPlatform.isOhos && asset.isMotionPhoto) beginStage(t.ohos_backup_read_photo);
       final remoteId = (await _assetService.getLocalAsset(asset.id))?.remoteId;
       if (remoteId != null) {
         final remoteChecksum = CurrentPlatform.isOhos
@@ -360,13 +404,17 @@ class ForegroundUploadService {
 
       final entity = await _storageRepository.getAssetEntityForAsset(asset);
       if (entity == null) {
+        if (stage != null) _logger.severe('OHOS motion gallery lookup failed');
         callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
         return;
       }
 
+      final motion = CurrentPlatform.isOhos && entity.isLivePhoto;
+      if (motion && stage == null) beginStage(t.ohos_backup_read_photo);
       final isAvailableLocally = await _storageRepository.isAssetAvailableLocally(asset.id);
 
       if (!isAvailableLocally && (CurrentPlatform.isIOS || CurrentPlatform.isOhos)) {
+        if (motion) beginStage(t.downloading_media);
         _logger.info("Loading cloud asset ${asset.id} - ${asset.name}");
 
         // Create progress handler for iCloud download
@@ -375,6 +423,7 @@ class ForegroundUploadService {
 
         progressHandler = PMProgressHandler();
         progressSubscription = progressHandler.stream.listen((event) {
+          if (motion) trackProgress((event.progress * 100).round(), 100);
           callbacks.onICloudProgress?.call(asset.localId!, event.progress);
         });
 
@@ -394,6 +443,7 @@ class ForegroundUploadService {
         // Get files locally
         file = await _storageRepository.getFileForAsset(asset.id);
         if (file == null) {
+          if (motion) _logger.severe('OHOS motion original file unavailable');
           _logger.warning("Failed to get file ${asset.id} - ${asset.name}");
           callbacks.onError?.call(
             asset.localId!,
@@ -412,15 +462,17 @@ class ForegroundUploadService {
         }
       }
 
-      if (CurrentPlatform.isOhos && file != null && entity.isLivePhoto) {
+      if (motion && file != null) {
+        beginStage(t.ohos_backup_extract_video);
         try {
           livePhotoFile = await _storageRepository.loadOhosMotionFile(entity, abortTrigger: cancelToken?.future);
           if (livePhotoFile == null && cancelToken?.isCompleted != true) {
             throw StateError('No motion video returned by the gallery');
           }
         } catch (error, stack) {
-          _logger.warning('Motion extraction failed for ${asset.name}', error, stack);
-          motionError = error.toString();
+          if (cancelToken?.isCompleted == true) return;
+          _logger.severe('OHOS motion extraction failed', error, stack);
+          motionError = error is TimeoutException ? t.ohos_backup_extract_timeout : error.toString();
           if (userId != null && await _backupRepository.hasUploadedStill(userId, asset.checksum)) {
             callbacks.onError?.call(asset.localId!, '${t.ohos_backup_still_exists}\n$motionError');
             return;
@@ -432,6 +484,7 @@ class ForegroundUploadService {
       }
 
       if (file == null) {
+        if (motion) _logger.severe('OHOS motion cloud download failed');
         _logger.warning("Failed to obtain file from cloud for asset ${asset.id} - ${asset.name}");
         callbacks.onError?.call(
           asset.localId!,
@@ -466,6 +519,7 @@ class ForegroundUploadService {
       if (entity.isLivePhoto && livePhotoFile != null) {
         if (CurrentPlatform.isOhos) {
           contentIdentifier = ohosLivePhotoContentIdentifier(asset.id);
+          beginStage(t.ohos_backup_upload_video);
         }
         final livePhotoTitle = p.setExtension(originalFileName, p.extension(livePhotoFile.path));
 
@@ -477,8 +531,11 @@ class ForegroundUploadService {
           // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
           fields: {...fields, 'visibility': AssetVisibility.hidden.toString()},
           cancelToken: cancelToken,
-          onProgress: onProgress != null
-              ? (bytes, totalBytes) => onProgress(asset.localId!, livePhotoTitle, bytes, totalBytes)
+          onProgress: onProgress != null || motion
+              ? (bytes, totalBytes) {
+                  if (motion) trackProgress(bytes, totalBytes);
+                  onProgress?.call(asset.localId!, livePhotoTitle, bytes, totalBytes);
+                }
               : null,
           logContext: 'livePhotoVideo[${asset.localId}]',
         );
@@ -490,7 +547,7 @@ class ForegroundUploadService {
           if (livePhotoResult.isCancelled) {
             shouldAbortUpload = true;
           } else {
-            _logger.warning('Video upload failed for ${asset.name}: ${livePhotoResult.errorMessage}');
+            _logger.severe('OHOS motion video upload failed: ${livePhotoResult.errorMessage}');
             callbacks.onError?.call(asset.localId!, t.ohos_backup_video_failed);
           }
           return;
@@ -518,14 +575,18 @@ class ForegroundUploadService {
       }
 
       final onProgress = callbacks.onProgress;
+      if (motion) beginStage(t.ohos_backup_upload_photo);
       final result = await _uploadRepository.uploadFile(
         file: file,
         livePhotoContentIdentifier: livePhotoVideoId == null ? null : contentIdentifier,
         originalFileName: originalFileName,
         fields: fields,
         cancelToken: cancelToken,
-        onProgress: onProgress != null
-            ? (bytes, totalBytes) => onProgress(asset.localId!, originalFileName, bytes, totalBytes)
+        onProgress: onProgress != null || motion
+            ? (bytes, totalBytes) {
+                if (motion) trackProgress(bytes, totalBytes);
+                onProgress?.call(asset.localId!, originalFileName, bytes, totalBytes);
+              }
             : null,
         logContext: 'asset[${asset.localId}]',
       );
@@ -538,6 +599,7 @@ class ForegroundUploadService {
           );
           return;
         }
+        if (motion) beginStage(t.ohos_backup_save_result);
         await _handleUploadSuccess(asset, result.remoteAssetId!, callbacks);
       } else if (result.isCancelled) {
         shouldAbortUpload = true;
@@ -555,9 +617,10 @@ class ForegroundUploadService {
         }
       }
     } catch (error, stackTrace) {
-      _logger.severe(() => "Error backup asset: $error", stackTrace);
+      _logger.severe(() => "Error backup asset${stage == null ? '' : ' ($stage)'}: $error", error, stackTrace);
       callbacks.onError?.call(asset.localId!, error.toString());
     } finally {
+      stall?.cancel();
       if (Platform.isIOS) {
         try {
           await file?.delete();

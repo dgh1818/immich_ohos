@@ -86,6 +86,7 @@ void main() {
       () => mockBackgroundUploadService.uploadBackupCandidates(
         any(),
         remoteSyncComplete: any(named: 'remoteSyncComplete'),
+        cancellation: any(named: 'cancellation'),
       ),
     ).thenAnswer((_) async {});
     when(() => mockBackgroundUploadService.resume()).thenAnswer((_) async {});
@@ -240,7 +241,11 @@ void main() {
       hash.complete();
       await pumpEventQueue();
       verify(
-        () => mockBackgroundUploadService.uploadBackupCandidates(UserStub.admin.id, remoteSyncComplete: true),
+        () => mockBackgroundUploadService.uploadBackupCandidates(
+          UserStub.admin.id,
+          remoteSyncComplete: true,
+          cancellation: any(named: 'cancellation', that: isNotNull),
+        ),
       ).called(1);
       await untilCalled(() => mockBackgroundUploadService.hasPendingLivePhotos);
       expect(finished, isFalse);

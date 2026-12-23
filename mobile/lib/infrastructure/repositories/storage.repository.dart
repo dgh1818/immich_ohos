@@ -11,6 +11,7 @@ import 'package:logging/logging.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 class StorageRepository {
+  static const motionTimeout = Duration(seconds: 30);
   final log = Logger('StorageRepository');
   final NativeSyncApiOhos _nativeSyncApi;
 
@@ -63,9 +64,7 @@ class StorageRepository {
       if (entity == null) {
         return null;
       }
-      file = CurrentPlatform.isOhos
-          ? await loadOhosMotionFile(entity)
-          : await entity.originFileWithSubtype;
+      file = CurrentPlatform.isOhos ? await loadOhosMotionFile(entity) : await entity.originFileWithSubtype;
       if (file == null) {
         log.warning(
           "Cannot get motion file for asset ${asset.id}, name: ${asset.name}, created on: ${asset.createdAt}",
@@ -160,12 +159,18 @@ class StorageRepository {
       return null;
     }
     final token = PMCancelToken();
+    log.info('OHOS motion extraction started [${entity.id}]');
     final result = Completer<File?>();
-    void cancel() {
+    void cancel({bool timedOut = false}) {
       if (result.isCompleted) {
         return;
       }
-      result.complete(null);
+      if (timedOut) {
+        result.completeError(TimeoutException('OHOS motion extraction', motionTimeout));
+      } else {
+        log.info('OHOS motion extraction cancelled [${entity.id}]');
+        result.complete(null);
+      }
       // Do not let an unresponsive platform channel block the upload worker.
       unawaited(
         token.cancelRequest().catchError((Object error) {
@@ -175,6 +180,7 @@ class StorageRepository {
     }
 
     final abort = abortTrigger?.asStream().listen((_) => cancel());
+    final deadline = Timer(motionTimeout, () => cancel(timedOut: true));
     try {
       final request = entity.loadFile(withSubtype: true, cancelToken: token);
       unawaited(
@@ -194,11 +200,15 @@ class StorageRepository {
         ),
       );
       final file = await result.future;
+      if (file != null) {
+        log.info('OHOS motion extraction returned a file [${entity.id}]');
+      }
       if (file != null && !await file.exists()) {
         throw FileSystemException('Motion video not found', file.path);
       }
       return file;
     } finally {
+      deadline.cancel();
       unawaited(abort?.cancel());
     }
   }

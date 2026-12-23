@@ -6,6 +6,7 @@ import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/infrastructure/repositories/storage.repository.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
 import 'package:immich_mobile/providers/backup/asset_upload_progress.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
@@ -44,16 +45,30 @@ class UploadAction extends AssetActionBuilder {
       // The dialog is not awaited: it stays up while the upload runs and is
       // dismissed below, unless the user cancelled it themselves first
       var isDialogOpen = true;
+      final stage = ValueNotifier<String?>(null);
       unawaited(
         showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => const _UploadProgressDialog(),
-        ).whenComplete(() => isDialogOpen = false),
+          builder: (_) => ValueListenableBuilder<String?>(
+            valueListenable: stage,
+            builder: (_, label, _) => _UploadProgressDialog(stage: label),
+          ),
+        ).whenComplete(() {
+          isDialogOpen = false;
+          stage.dispose();
+        }),
       );
 
       try {
-        await uploadAssets(context, ref, assets);
+        await uploadAssets(
+          context,
+          ref,
+          assets,
+          onMotionStage: (label) {
+            if (isDialogOpen) stage.value = label;
+          },
+        );
       } finally {
         if (isDialogOpen && context.mounted) {
           Navigator.of(context, rootNavigator: true).pop();
@@ -66,7 +81,12 @@ class UploadAction extends AssetActionBuilder {
 }
 
 @visibleForTesting
-Future<void> uploadAssets(BuildContext context, WidgetRef ref, List<LocalAsset> assets) async {
+Future<void> uploadAssets(
+  BuildContext context,
+  WidgetRef ref,
+  List<LocalAsset> assets, {
+  ValueChanged<String>? onMotionStage,
+}) async {
   final progress = ref.read(assetUploadProgressProvider.notifier);
   final uploads = ref.read(foregroundUploadServiceProvider);
   final toastService = ref.read(toastServiceProvider);
@@ -86,6 +106,13 @@ Future<void> uploadAssets(BuildContext context, WidgetRef ref, List<LocalAsset> 
       assets,
       cancelToken: cancelToken,
       callbacks: UploadCallbacks(
+        onMotionStage: assets.length == 1 && onMotionStage != null
+            ? (label) {
+                if (cancelToken.isCompleted) return;
+                progress.setProgress(assets.single.id, 0.0);
+                onMotionStage(label);
+              }
+            : null,
         onProgress: (id, _, bytes, total) => progress.setProgress(id, total > 0 ? bytes / total : 0.0),
         onSuccess: (id, _) {
           uploaded.add(id);
@@ -120,7 +147,8 @@ Future<void> uploadAssets(BuildContext context, WidgetRef ref, List<LocalAsset> 
 }
 
 class _UploadProgressDialog extends ConsumerWidget {
-  const _UploadProgressDialog();
+  final String? stage;
+  const _UploadProgressDialog({this.stage});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -131,7 +159,16 @@ class _UploadProgressDialog extends ConsumerWidget {
     final hasError = progressMap.values.any((value) => value < 0);
 
     return AlertDialog(
-      title: Text(context.t.uploading),
+      title: stage == context.t.ohos_backup_extract_video
+          ? StreamBuilder<int>(
+              stream: Stream.periodic(
+                const Duration(seconds: 1),
+                (i) => StorageRepository.motionTimeout.inSeconds - i - 1,
+              ).take(StorageRepository.motionTimeout.inSeconds),
+              initialData: StorageRepository.motionTimeout.inSeconds,
+              builder: (_, seconds) => Text('$stage (00:${seconds.data.toString().padLeft(2, '0')})'),
+            )
+          : Text(stage ?? context.t.uploading),
       content: Column(
         mainAxisSize: .min,
         children: [
@@ -139,8 +176,10 @@ class _UploadProgressDialog extends ConsumerWidget {
             const Icon(Icons.error_outline, color: Colors.red, size: 48)
           else
             CircularProgressIndicator(value: progress > 0 ? progress : null),
-          const SizedBox(height: 16),
-          Text(hasError ? context.t.scaffold_body_error_occurred : '${(progress * 100).toInt()}%'),
+          if (hasError || stage == null || progress >= 0.01) ...[
+            const SizedBox(height: 16),
+            Text(hasError ? context.t.scaffold_body_error_occurred : '${(progress * 100).toInt()}%'),
+          ],
         ],
       ),
       actions: [
