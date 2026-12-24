@@ -169,10 +169,11 @@ void main() {
         ).thenAnswer((invocation) async {
           attempts++;
           final stage = invocation.namedArguments[#onStage] as void Function(String);
+          stage(failure == 'none' ? 'fast' : 'high');
           if (failure == 'extract') stage('timeout');
           if (failure == 'existing') stage('empty');
           if (failure == 'none') {
-            stage('error');
+            stage('high_error');
             stage('export');
           }
           if (failure == 'timeout') throw TimeoutException('motion');
@@ -232,9 +233,10 @@ void main() {
         expect(stages, [
           t.ohos_backup_read_photo,
           t.ohos_backup_extract_video,
+          complete ? t.ohos_backup_extract_fast : t.ohos_backup_extract_high,
           if (failure == 'extract') t.ohos_backup_fast_timeout,
           if (failure == 'existing') t.ohos_backup_fast_empty,
-          if (complete) ...[t.ohos_backup_fast_error, t.ohos_backup_export_video],
+          if (complete) ...[t.ohos_backup_high_error, t.ohos_backup_export_video],
           if (complete || failure == 'upload') t.ohos_backup_upload_video,
           if (failure != 'upload' && failure != 'existing') t.ohos_backup_upload_photo,
           if (complete) t.ohos_backup_save_result,

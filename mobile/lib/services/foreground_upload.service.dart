@@ -479,12 +479,20 @@ class ForegroundUploadService {
             entity,
             abortTrigger: cancelToken?.future,
             onStage: (reason) {
+              if (reason == 'high' || reason == 'fast') {
+                final label = reason == 'high' ? t.ohos_backup_extract_high : t.ohos_backup_extract_fast;
+                callbacks.onMotionStage?.call(asset.id, label, deadline);
+                return;
+              }
               if (reason != 'export') {
                 deadline = DateTime.now().add(StorageRepository.motionTimeout);
               }
               extractionFailure = reason == 'export' ? t.ohos_backup_export_failed : t.ohos_backup_fast_failed;
               callbacks.onMotionStage?.call(asset.id, switch (reason) {
                 'export' => t.ohos_backup_export_video,
+                'high_timeout' => t.ohos_backup_high_timeout,
+                'high_empty' => t.ohos_backup_high_empty,
+                'high_error' => t.ohos_backup_high_error,
                 'timeout' => t.ohos_backup_fast_timeout,
                 'empty' => t.ohos_backup_fast_empty,
                 _ => t.ohos_backup_fast_error,

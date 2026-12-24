@@ -183,7 +183,7 @@ class StorageRepository {
       );
     }
 
-    String stage = 'HIGH_QUALITY_MODE';
+    String stage = 'requestMovingPhoto';
     final progress = Platform.operatingSystem == 'ohos'
         ? PMProgressHandler(
             onMotionStage: (reason, code) {
@@ -192,9 +192,12 @@ class StorageRepository {
               }
               if (reason == 'export') {
                 stage = 'requestContent ($stage)';
+              } else if (reason == 'high' || reason == 'fast') {
+                stage = reason == 'high' ? 'HIGH_QUALITY_MODE' : 'FAST_MODE';
               } else {
-                stage = 'FAST_MODE ($reason)';
-                log.severe('OHOS motion HIGH_QUALITY_MODE -> $stage, code=$code [${entity.id}]');
+                final next = reason.startsWith('high_') ? 'HIGH_QUALITY_MODE' : 'FAST_MODE';
+                log.severe('OHOS motion $stage -> $next ($reason), code=$code [${entity.id}]');
+                stage = next;
               }
               onStage?.call(reason);
             },
