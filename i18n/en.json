@@ -1713,7 +1713,7 @@
   "ohos_pair_syncing": "Syncing server assets…",
   "ohos_pair_title": "Pair moving photos",
   "ohos_pair_unknown_duration": "Videos skipped because their duration is unavailable",
-  "ohos_updates_fork_body": "Single live photo uploads now show each step and a countdown. If video extraction takes more than 30 seconds, foreground uploads try to back up the still image alone. We improved video export, background cancellation and error logging.",
+  "ohos_updates_fork_body": "Background backups now try to save the still image if motion video extraction fails or times out. Retry individual items in Upload Details to back up missing videos. Empty 0% cards no longer appear when nothing is uploading.",
   "ohos_updates_fork_title": "What's new in this OHOS build",
   "ohos_updates_upstream_body": "Pin your favorite albums for quick access. The app also handles sync reset requests from the server.",
   "ohos_updates_upstream_title": "Upstream v4.0.0",
