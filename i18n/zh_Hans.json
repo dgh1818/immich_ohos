@@ -1682,7 +1682,7 @@
   "ohos_pair_syncing": "正在同步服务器资产…",
   "ohos_pair_title": "动态照片配对",
   "ohos_pair_unknown_duration": "因无法获取时长而跳过的视频",
-  "ohos_updates_fork_body": "后台批量备份遇到动态视频提取失败或超时，会自动尝试备份静态原图。可在上传详情中逐项重试，补传视频。没有上传任务时不再显示空白的 0% 卡片。",
+  "ohos_updates_fork_body": "动态照片备份优先请求高质量资源。如果图库请求失败、返回空对象或 10 秒内未返回对象，会自动改用快速模式重试一次。提取总时限仍为 30 秒。切换模式后会忽略迟到的回调，避免重复导出。",
   "ohos_updates_fork_title": "本次 OHOS 更新",
   "ohos_updates_upstream_body": "可以将常用相册置顶。客户端也已适配新版同步协议，支持处理服务器发出的同步重置请求。",
   "ohos_updates_upstream_title": "上游 v4.0.0 更新",
