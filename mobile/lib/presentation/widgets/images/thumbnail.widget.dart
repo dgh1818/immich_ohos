@@ -7,6 +7,7 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/theme_extensions.dart';
 import 'package:immich_mobile/presentation/widgets/images/image_provider.dart';
+import 'package:immich_mobile/presentation/widgets/images/local_image_provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/remote_image_provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumb_hash_provider.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/constants.dart';
@@ -135,7 +136,7 @@ class _ThumbnailState extends State<Thumbnail> with SingleTickerProviderStateMix
     }
 
     if (defaultTargetPlatform == TargetPlatform.ohos &&
-        imageProvider is RemoteImageProvider &&
+        (imageProvider is RemoteImageProvider || imageProvider is LocalThumbProvider) &&
         !PaintingBinding.instance.imageCache.containsKey(imageProvider)) {
       _pending.add(this);
       if (_pending.length == 1) Timer.run(_prefetch);

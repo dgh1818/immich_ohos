@@ -6,6 +6,7 @@ import {
   decodeLocalImageTask,
   decodeThumbhashTask,
   LocalBufferResult,
+  LocalDecodeFlag,
   LocalDecodeResult,
   readEncodedLocalAssetTask,
 } from "./LocalImageTask";
@@ -14,8 +15,8 @@ import nativeBuffer from "../../utils/native_buffer";
 const GRID_THUMB_MAX_DIM = 320;
 
 interface LocalRequestState {
-  task: taskpool.Task;
-  cancelled: boolean;
+  task?: taskpool.Task;
+  flag: LocalDecodeFlag;
 }
 
 export class LocalImagesImpl extends LocalImageApiOhos {
@@ -89,11 +90,12 @@ export class LocalImagesImpl extends LocalImageApiOhos {
     allowHdr: boolean,
     result: Result<Map<string, Object>>,
   ) {
-    const sendableContext = sendableContextManager.convertFromContext(LocalImagesImpl.ctx!);
+    const flag = new LocalDecodeFlag();
     const task: taskpool.Task = preferEncoded
       ? new taskpool.Task(readEncodedLocalAssetTask, assetId)
-      : new taskpool.Task(decodeLocalImageTask, assetId, width, height, isVideo, allowHdr, sendableContext);
-    const state: LocalRequestState = { task, cancelled: false };
+      : new taskpool.Task(decodeLocalImageTask, assetId, width, height, isVideo, allowHdr,
+        sendableContextManager.convertFromContext(LocalImagesImpl.ctx!), flag);
+    const state: LocalRequestState = { task: preferEncoded ? task : undefined, flag };
     this.requestMap.set(requestId, state);
 
     const isFullSize = width <= 0 && height <= 0;
@@ -110,13 +112,13 @@ export class LocalImagesImpl extends LocalImageApiOhos {
         if (preferEncoded) {
           const encoded = d as ArrayBuffer | undefined;
           if (encoded != undefined) {
-            if (state.cancelled) {
+            if (state.flag.cancelled) {
               this.finishCancelled(result);
               return;
             }
             const resOut = new Map<string, Object>();
             const pointer = LocalImagesImpl.toNativeBuffer(encoded, "encoded local image");
-            if (state.cancelled) {
+            if (state.flag.cancelled) {
               try {
                 nativeBuffer.free(pointer);
               } catch (_) {}
@@ -127,7 +129,7 @@ export class LocalImagesImpl extends LocalImageApiOhos {
             resOut.set("length", encoded.byteLength);
             result.success(resOut);
             return;
-          } else if (state.cancelled) {
+          } else if (state.flag.cancelled) {
             this.finishCancelled(result);
             return;
           } else {
@@ -138,7 +140,7 @@ export class LocalImagesImpl extends LocalImageApiOhos {
 
         const res = d as LocalDecodeResult | undefined;
         if (res != undefined) {
-          if (state.cancelled) {
+          if (state.flag.cancelled) {
             this.freeDecodedResult(res);
             this.finishCancelled(result);
             return;
@@ -154,7 +156,7 @@ export class LocalImagesImpl extends LocalImageApiOhos {
           resOut.set("pointer", res.pointer);
           result.success(resOut);
           return;
-        } else if (state.cancelled) {
+        } else if (state.flag.cancelled) {
           this.finishCancelled(result);
           return;
         } else {
@@ -163,14 +165,14 @@ export class LocalImagesImpl extends LocalImageApiOhos {
         }
       })
       .catch((e: object): void => {
-        if (state.cancelled) {
+        if (state.flag.cancelled) {
           this.finishCancelled(result);
           return;
         }
         result.error(e as BusinessError);
       })
       .finally((): void => {
-        this.requestMap.delete(requestId);
+        if (this.requestMap.get(requestId) === state) this.requestMap.delete(requestId);
       });
   }
 
@@ -179,9 +181,11 @@ export class LocalImagesImpl extends LocalImageApiOhos {
     if (!state) {
       return;
     }
-    state.cancelled = true;
+    state.flag.cancelled = true;
     try {
-      taskpool.cancel(state.task);
+      // A cancelled TaskPool task can reject instead of returning its native
+      // pointer. Let decoded tasks complete so late results can still be freed.
+      if (state.task) taskpool.cancel(state.task);
     } catch (_) {
     } finally {
       this.requestMap.delete(requestId);

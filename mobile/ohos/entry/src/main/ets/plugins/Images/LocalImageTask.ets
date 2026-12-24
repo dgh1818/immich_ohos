@@ -17,6 +17,11 @@ export interface LocalBufferResult {
   isHdr: boolean;
 }
 
+@Sendable
+export class LocalDecodeFlag {
+  cancelled: boolean = false;
+}
+
 export interface LocalDecodeResult {
   pointer: number;
   width: number;
@@ -68,7 +73,9 @@ export async function decodeLocalImageTask(
   isVideo: boolean,
   allowHdr: boolean,
   sendableUiContext: sendableContextManager.SendableContext,
-): Promise<LocalDecodeResult> {
+  flag: LocalDecodeFlag,
+): Promise<LocalDecodeResult | undefined> {
+  if (flag.cancelled) return undefined;
   const ctx = sendableContextManager.convertToUIAbilityContext(sendableUiContext);
   const makeAspectFitThumbnailSize = (
     requestWidth: number,
@@ -121,7 +128,9 @@ export async function decodeLocalImageTask(
     predicates: predicates,
   });
   try {
+    if (flag.cancelled) return undefined;
     const photoAsset = await assets.getFirstObject();
+    if (flag.cancelled) return undefined;
     if (original) {
       const imageSource = image.createImageSource(new fileUri.FileUri(assetId).path);
       const isHdr = photoAsset.get(photoAccessHelper.PhotoKeys.DYNAMIC_RANGE_TYPE) as number;
@@ -156,6 +165,7 @@ export async function decodeLocalImageTask(
   }
 
   try {
+    if (flag.cancelled) return undefined;
     let pixelInfo = pixelMap.getImageInfoSync();
     if (pixelInfo.pixelFormat !== image.PixelMapFormat.RGBA_8888 &&
         pixelInfo.pixelFormat !== image.PixelMapFormat.BGRA_8888 &&
@@ -225,10 +235,7 @@ export async function decodeLocalImageTask(
       stride = rowBytes;
     }
 
-    console.info(
-      `LocalImageTask stride debug: reqW=${width} reqH=${height} w=${actualWidth} h=${actualHeight} rowBytes=${rowBytes} stride=${stride} rawStride=${pixelInfo.stride} hdr=${pixelInfo.isHdr} pixelFormat=${pixelInfo.pixelFormat} colorSpace=${colorSpace}`,
-    );
-
+    if (flag.cancelled) return undefined;
     if (stride < rowBytes) {
       stride = rowBytes;
     }
@@ -273,6 +280,7 @@ export async function decodeLocalImageTask(
       console.warn("LocalImageTask: PixelMap alpha type is unknown; treating pixels as premultiplied");
     }
 
+    if (flag.cancelled) return undefined;
     const pointer = nativeBuffer.allocate(length);
     if (pointer === 0) {
       throw new Error(
