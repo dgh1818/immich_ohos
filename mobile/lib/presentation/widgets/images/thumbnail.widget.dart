@@ -63,6 +63,34 @@ class _ThumbnailState extends State<Thumbnail> with SingleTickerProviderStateMix
   ImageStream? _thumbhashStream;
   ImageStreamListener? _thumbhashStreamListener;
 
+  // Keep the six-screen layout cache, but don't flood the OHOS platform
+  // channel with offscreen thumbnails. Painted tiles bypass this queue.
+  static final _pending = <_ThumbnailState>{};
+  static final _prefetching = <_ThumbnailState>{};
+
+  static void _prefetch() {
+    while (_pending.isNotEmpty && _prefetching.length < 3) {
+      final tile = _pending.first;
+      _pending.remove(tile);
+      _prefetching.add(tile);
+      tile._resolveImage(tile.widget.imageProvider!);
+    }
+  }
+
+  void _onPaint() {
+    if (!_pending.remove(this)) return;
+    final provider = widget.imageProvider;
+    scheduleMicrotask(() {
+      if (mounted && widget.imageProvider == provider && _imageStream == null) {
+        _resolveImage(provider!);
+      }
+    });
+  }
+
+  void _finishPrefetch() {
+    if (_prefetching.remove(this) && _pending.isNotEmpty) scheduleMicrotask(_prefetch);
+  }
+
   static final _gradientCache = Map<ColorScheme, Gradient>.identity();
 
   @override
@@ -106,9 +134,21 @@ class _ThumbnailState extends State<Thumbnail> with SingleTickerProviderStateMix
       return;
     }
 
+    if (defaultTargetPlatform == TargetPlatform.ohos &&
+        imageProvider is RemoteImageProvider &&
+        !PaintingBinding.instance.imageCache.containsKey(imageProvider)) {
+      _pending.add(this);
+      if (_pending.length == 1) Timer.run(_prefetch);
+      return;
+    }
+    _resolveImage(imageProvider);
+  }
+
+  void _resolveImage(ImageProvider imageProvider) {
     final imageStream = _imageStream = imageProvider.resolve(ImageConfiguration.empty);
     final imageStreamListener = _imageStreamListener = ImageStreamListener(
       (ImageInfo imageInfo, bool synchronousCall) {
+        _finishPrefetch();
         _stopListeningToThumbhashStream();
         if (!mounted) {
           imageInfo.dispose();
@@ -135,6 +175,8 @@ class _ThumbnailState extends State<Thumbnail> with SingleTickerProviderStateMix
   }
 
   void _stopListeningToImageStream() {
+    _pending.remove(this);
+    _finishPrefetch();
     if (_imageStreamListener != null && _imageStream != null) {
       _imageStream!.removeListener(_imageStreamListener!);
     }
@@ -201,6 +243,7 @@ class _ThumbnailState extends State<Thumbnail> with SingleTickerProviderStateMix
 
     return _ThumbnailLeaf(
       vsync: this,
+      onPaint: _pending.contains(this) ? _onPaint : null,
       image: _providerImage,
       doFadeIn: _doFadeIn,
       fit: widget.fit,
@@ -218,6 +261,7 @@ class _ThumbnailState extends State<Thumbnail> with SingleTickerProviderStateMix
 
 class _ThumbnailLeaf extends LeafRenderObjectWidget {
   final TickerProvider vsync;
+  final VoidCallback? onPaint;
   final ui.Image? image;
   final bool doFadeIn;
   final BoxFit fit;
@@ -225,6 +269,7 @@ class _ThumbnailLeaf extends LeafRenderObjectWidget {
 
   const _ThumbnailLeaf({
     required this.vsync,
+    required this.onPaint,
     required this.image,
     required this.doFadeIn,
     required this.fit,
@@ -233,12 +278,20 @@ class _ThumbnailLeaf extends LeafRenderObjectWidget {
 
   @override
   RenderObject createRenderObject(BuildContext context) {
-    return _ThumbnailRenderBox(vsync: vsync, image: image?.clone(), fit: fit, placeholderGradient: placeholderGradient);
+    return _ThumbnailRenderBox(
+      vsync: vsync,
+      onPaint: onPaint,
+      image: image?.clone(),
+      fit: fit,
+      placeholderGradient: placeholderGradient,
+    );
   }
 
   @override
   void updateRenderObject(BuildContext context, _ThumbnailRenderBox renderObject) {
+    if (onPaint != null) renderObject.markNeedsPaint();
     renderObject
+      ..onPaint = onPaint
       ..show(image, doFadeIn: doFadeIn)
       ..fit = fit
       ..placeholderGradient = placeholderGradient;
@@ -247,6 +300,7 @@ class _ThumbnailLeaf extends LeafRenderObjectWidget {
 
 class _ThumbnailRenderBox extends RenderBox {
   final TickerProvider _vsync;
+  VoidCallback? onPaint;
   ui.Image? _image;
   ui.Image? _previousImage;
   AnimationController? _fade;
@@ -258,6 +312,7 @@ class _ThumbnailRenderBox extends RenderBox {
 
   _ThumbnailRenderBox({
     required this._vsync,
+    required this.onPaint,
     required this._image,
     required this._fit,
     required this._placeholderGradient,
@@ -309,6 +364,8 @@ class _ThumbnailRenderBox extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    onPaint?.call();
+    onPaint = null;
     final rect = offset & size;
     final canvas = context.canvas;
     final fadeValue = _fadeValue;

@@ -143,9 +143,11 @@ test('HTTP failure and cancellation hand the slot to the next live request exact
   const api = create({ allocate: () => 1, copy: () => 128 }, {
     RequestMethod: {}, HttpDataType: {},
     createHttp() {
-      const id = count++;
+      count++;
+      let id;
       return {
-        async request() {
+        async request(url) {
+          id = Number(url);
           started.push(id);
           if (id < 6) await gate.promise;
           if (id === 0) throw new Error('network failed');
@@ -155,16 +157,22 @@ test('HTTP failure and cancellation hand the slot to the next live request exact
       };
     },
   }, {}, { applyToOptions() {}, updateFromResponse() {}, hasCertificate: () => false }, class {});
-  const pending = Array.from({ length: 8 }, (_, id) => api.requestImage('photo', id, false, 0, 0, {
+  const pending = Array.from({ length: 8 }, (_, id) => api.requestImage(String(id), id, false, 0, 0, {
     success: m => replies.push([id, m.get('length')]), error: e => replies.push([id, e.message]),
   }));
   await new Promise(setImmediate);
   api.cancelRequest(6);
+  assert.equal(api.pendingRequests.length, 1);
   api.cancelRequest(1);
+  await new Promise(setImmediate);
+  assert.deepEqual(started, [0, 1, 2, 3, 4, 5, 7]);
+  assert.equal(count, 7);
+  assert.equal(replies.length, 3);
+  assert.equal(api.activeRequests, 5);
   gate.resolve();
   await Promise.all(pending);
   assert.deepEqual(started, [0, 1, 2, 3, 4, 5, 7]);
-  assert.deepEqual(closed.sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(closed.sort(), [0, 1, 2, 3, 4, 5, 7]);
   assert.equal(replies.length, 8);
   assert.deepEqual(Object.fromEntries(replies), {
     0: 'network failed', 1: undefined, 2: 128, 3: 128, 4: 128, 5: 128, 6: undefined, 7: 128,
@@ -172,6 +180,62 @@ test('HTTP failure and cancellation hand the slot to the next live request exact
   assert.equal(api.activeRequests, 0);
   assert.equal(api.pendingRequests.length, 0);
 });
+
+for (const mtls of [false, true]) {
+  test(`rapid scroll frees all six slots before late transport callbacks (mTLS=${mtls})`, async () => {
+    const gate = Promise.withResolvers();
+    const started = [], closed = [], replies = [], freed = [];
+    let created = 0, allocated = 0;
+    const api = create({
+      allocate: () => ++allocated, copy: (_, __, ___, n) => n, free: p => freed.push(p),
+    }, {
+      RequestMethod: {}, HttpDataType: {},
+      createHttp() {
+        created++;
+        return {
+          on(event, cb) { this[event] = cb; },
+          async request(url, options) {
+            assert.equal(options.usingCache, false);
+            this.id = Number(url);
+            started.push(this.id);
+            if (this.id < 6) await gate.promise;
+            return { responseCode: 200, header: { 'content-type': 'image/jpeg' }, result: new ArrayBuffer(128) };
+          },
+          async requestInStream(url, options) {
+            this.dataReceive(new ArrayBuffer(16));
+            const response = await this.request(url, options);
+            this.headersReceive(response.header);
+            this.dataReceive(response.result);
+            this.dataEnd();
+            return 200;
+          },
+          destroy() { closed.push(this.id); },
+        };
+      },
+    }, {}, { applyToOptions() {}, updateFromResponse() {}, hasCertificate: () => mtls }, class {});
+    const jobs = Array.from({ length: 31 }, (_, id) => api.requestImage(String(id), id, false, 0, 0, {
+      success: m => replies.push([id, m.get('length')]), error: e => replies.push(e.message),
+    }));
+    await new Promise(setImmediate);
+    assert.equal(created, 6);
+    for (let id = 0; id < 30; id++) api.cancelRequest(id);
+    await new Promise(setImmediate);
+    assert.deepEqual(started, [0, 1, 2, 3, 4, 5, 30]);
+    assert.equal(created, 7);
+    assert.equal(replies.length, 31);
+    assert.deepEqual(replies.filter(([, length]) => length), [[30, mtls ? 144 : 128]]);
+    assert.equal(api.activeRequests, 0);
+    assert.equal(api.requestMap.size, 0);
+    assert.equal(api.pendingRequests.length, 0);
+    gate.resolve();
+    await Promise.all(jobs);
+    await new Promise(setImmediate);
+    assert.equal(replies.length, 31);
+    assert.deepEqual(closed, started);
+    assert.equal(allocated, mtls ? 7 : 1);
+    assert.deepEqual(freed, mtls ? [1, 2, 3, 4, 5, 6] : []);
+  });
+}
 
 test('JXL overflow only re-fetches a still wanted request, once, without blocking JPEG', async () => {
   const first = Promise.withResolvers();

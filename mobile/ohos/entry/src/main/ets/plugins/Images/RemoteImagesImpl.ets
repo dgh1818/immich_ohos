@@ -17,8 +17,9 @@ function decodeInCore(data: ArrayBuffer | number, length: number, width: number,
 }
 
 interface RemoteRequestState {
-  request: http.HttpRequest;
-  closed?: boolean;
+  request?: http.HttpRequest;
+  resumeFetch?: (ready: boolean) => void;
+  cancelFetch?: () => void;
   cancelled: boolean;
   buffer?: NativeByteBuffer;
   cancelStream?: () => void;
@@ -30,7 +31,7 @@ interface RemoteRequestState {
 export class RemoteImagesImpl extends RemoteImageApiOhos {
   private requestMap = new Map<number, RemoteRequestState>();
   private activeRequests = 0;
-  private pendingRequests: Array<() => void> = [];
+  private pendingRequests: RemoteRequestState[] = [];
   // NativeCore parallelizes one image internally. Keep waiting inputs out of TaskPool.
   private decoding = false;
   private pendingDecodes: RemoteRequestState[] = [];
@@ -75,8 +76,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
     height: number | undefined,
     result: Result<Map<string, Object>>
   ) {
-    const request = http.createHttp();
-    const state: RemoteRequestState = { request, cancelled: false };
+    const state: RemoteRequestState = { cancelled: false };
     this.requestMap.set(requestId, state);
 
     let acquired = false;
@@ -101,8 +101,6 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
           });
           this.pendingBytes -= bytes;
           if (acquired && !state.cancelled && image.size === 0) {
-            state.request = http.createHttp();
-            state.closed = false;
             state.isJxl = false;
             image = await this.fetchImage(url, state);
           }
@@ -181,20 +179,33 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
       // allow responses larger than default 5MB limit
       maxLimit: 64 * 1024 * 1024,
     };
-    await this.acquireRequestSlot();
+    if (!await this.acquireRequestSlot(state)) {
+      return new Map<string, Object>();
+    }
     try {
       if (state.cancelled) {
         return new Map<string, Object>();
       }
+      state.request = http.createHttp();
       URLSessionManager.applyToOptions(this.ctx, options, url);
       return this.usesMtlsFetcher()
         ? await this.requestEncodedInStream(url, state, options)
         : await this.requestEncoded(url, state, options);
     } finally {
       // Like Cronet and URLSession, finish the fetch before queueing CPU work.
+      state.cancelFetch = undefined;
       this.closeRequest(state);
       this.releaseRequestSlot();
     }
+  }
+
+  // destroy() may leave the NetworkKit promise pending. Race only the raw
+  // transport, before allocating or transferring any native result pointer.
+  private waitForResponse<T>(state: RemoteRequestState, response: Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      state.cancelFetch = () => reject(new Error('Image request cancelled'));
+      response.then(resolve, reject);
+    });
   }
 
   private async requestEncoded(
@@ -202,7 +213,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
     state: RemoteRequestState,
     options: http.HttpRequestOptions,
   ): Promise<Map<string, Object>> {
-    const response = await state.request.request(url, options);
+    const response = await this.waitForResponse(state, state.request!.request(url, options));
     const responseCode = response.responseCode;
     if (state.cancelled) {
       return new Map<string, Object>();
@@ -246,7 +257,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
         reject(error);
       };
 
-      state.request.on('headersReceive', (headerObj: Object) => {
+      state.request!.on('headersReceive', (headerObj: Object) => {
         if (settled || state.cancelled) {
           return;
         }
@@ -254,7 +265,7 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
         URLSessionManager.updateFromResponse(this.ctx, url, headerObj);
       });
 
-      state.request.on('dataReceive', (chunk: ArrayBuffer) => {
+      state.request!.on('dataReceive', (chunk: ArrayBuffer) => {
         if (settled || state.cancelled) {
           return;
         }
@@ -278,13 +289,13 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
         settled = true;
         resolve();
       };
-      state.request.on('dataEnd', state.cancelStream);
+      state.request!.on('dataEnd', state.cancelStream);
     });
     streamDone.catch(() => {});
 
     let responseCode = 0;
     try {
-      responseCode = await state.request.requestInStream(url, options);
+      responseCode = await this.waitForResponse(state, state.request!.requestInStream(url, options));
     } catch (error) {
       this.cleanupBuffer(state);
       throw error as Error;
@@ -333,6 +344,12 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
       return;
     }
     state.cancelled = true;
+    if (state.resumeFetch) {
+      this.pendingRequests.splice(this.pendingRequests.indexOf(state), 1);
+      state.resumeFetch(false);
+      state.resumeFetch = undefined;
+    }
+    state.cancelFetch?.();
     if (state.resumeDecode) {
       this.pendingDecodes.splice(this.pendingDecodes.indexOf(state), 1);
       state.resumeDecode(false);
@@ -348,13 +365,11 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
   }
 
   private closeRequest(state: RemoteRequestState): void {
-    if (state.closed) {
-      return;
-    }
-    state.closed = true;
+    const request = state.request;
+    state.request = undefined;
     state.cancelStream = undefined;
     try {
-      state.request.destroy();
+      request?.destroy();
     } catch (_) {}
   }
 
@@ -373,21 +388,23 @@ export class RemoteImagesImpl extends RemoteImageApiOhos {
     } catch (_) {}
   }
 
-  private acquireRequestSlot(): Promise<void> {
+  private acquireRequestSlot(state: RemoteRequestState): Promise<boolean> {
     if (this.activeRequests < MAX_REMOTE_IMAGE_REQUESTS) {
       this.activeRequests += 1;
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
 
-    return new Promise<void>((resolve) => {
-      this.pendingRequests.push(resolve);
+    return new Promise<boolean>((resolve) => {
+      state.resumeFetch = resolve;
+      this.pendingRequests.push(state);
     });
   }
 
   private releaseRequestSlot(): void {
-    const resolve = this.pendingRequests.shift();
-    if (resolve) {
-      resolve();
+    const next = this.pendingRequests.shift();
+    if (next) {
+      next.resumeFetch?.(true);
+      next.resumeFetch = undefined;
       return;
     }
     this.activeRequests = Math.max(0, this.activeRequests - 1);
