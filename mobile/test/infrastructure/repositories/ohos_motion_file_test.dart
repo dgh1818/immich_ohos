@@ -49,11 +49,11 @@ void main() {
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-  test('motion extraction times out after 30s without waiting for native cancellation', () {
+  test('motion extraction times out after 40s without waiting for native cancellation', () {
     fakeAsync((clock) {
       final results = <Object?>[];
       unawaited(storage.loadOhosMotionFile(entity).then<void>(results.add, onError: results.add));
-      clock.elapse(const Duration(seconds: 29));
+      clock.elapse(const Duration(seconds: 39));
       expect(results, isEmpty);
       expect(cancelled, isEmpty);
       clock.elapse(const Duration(seconds: 1));

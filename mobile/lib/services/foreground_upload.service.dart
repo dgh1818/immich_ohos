@@ -471,7 +471,7 @@ class ForegroundUploadService {
       }
 
       if (motion && file != null) {
-        final deadline = DateTime.now().add(StorageRepository.motionTimeout);
+        var deadline = DateTime.now().add(StorageRepository.motionTimeout);
         beginStage(t.ohos_backup_extract_video, deadline: deadline);
         String? extractionFailure;
         try {
@@ -479,6 +479,9 @@ class ForegroundUploadService {
             entity,
             abortTrigger: cancelToken?.future,
             onStage: (reason) {
+              if (reason != 'export') {
+                deadline = DateTime.now().add(StorageRepository.motionTimeout);
+              }
               extractionFailure = reason == 'export' ? t.ohos_backup_export_failed : t.ohos_backup_fast_failed;
               callbacks.onMotionStage?.call(asset.id, switch (reason) {
                 'export' => t.ohos_backup_export_video,

@@ -11,7 +11,7 @@ import 'package:logging/logging.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 class StorageRepository {
-  static const motionTimeout = Duration(seconds: 30);
+  static const motionTimeout = Duration(seconds: 20);
   final log = Logger('StorageRepository');
   final NativeSyncApiOhos _nativeSyncApi;
 
@@ -170,7 +170,7 @@ class StorageRepository {
         return;
       }
       if (timedOut) {
-        result.completeError(TimeoutException('OHOS motion extraction', motionTimeout));
+        result.completeError(TimeoutException('OHOS motion extraction', motionTimeout * 2));
       } else {
         log.info('OHOS motion extraction cancelled [${entity.id}]');
         result.complete(null);
@@ -201,7 +201,8 @@ class StorageRepository {
           )
         : null;
     final abort = abortTrigger?.asStream().listen((_) => cancel());
-    final deadline = Timer(motionTimeout, () => cancel(timedOut: true));
+    // The native gallery gives each mode 20s. Bound a stalled channel across both attempts.
+    final deadline = Timer(motionTimeout * 2, () => cancel(timedOut: true));
     try {
       final request = entity.loadFile(withSubtype: true, cancelToken: token, progressHandler: progress);
       unawaited(
