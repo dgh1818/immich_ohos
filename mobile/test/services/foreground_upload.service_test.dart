@@ -121,7 +121,13 @@ void main() {
       when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
       when(() => mockStorageRepository.isAssetAvailableLocally(asset.id)).thenAnswer((_) async => true);
       when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => File('/gallery/live.jpg'));
-      when(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancel.future)).thenAnswer((_) async {
+      when(
+        () => mockStorageRepository.loadOhosMotionFile(
+          entity,
+          abortTrigger: cancel.future,
+          onStage: any(named: 'onStage'),
+        ),
+      ).thenAnswer((_) async {
         cancel.complete();
         return null;
       });
@@ -130,7 +136,13 @@ void main() {
         cancelToken: cancel,
         callbacks: UploadCallbacks(onError: (_, message) => fail(message)),
       );
-      verify(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancel.future)).called(1);
+      verify(
+        () => mockStorageRepository.loadOhosMotionFile(
+          entity,
+          abortTrigger: cancel.future,
+          onStage: any(named: 'onStage'),
+        ),
+      ).called(1);
       verifyZeroInteractions(mockUploadRepository);
     });
 
@@ -148,10 +160,21 @@ void main() {
         when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => still);
         var attempts = 0;
         final cancel = failure == 'manual' ? Completer<void>() : null;
-        when(() => mockStorageRepository.loadOhosMotionFile(entity, abortTrigger: cancel?.future)).thenAnswer((
-          _,
-        ) async {
+        when(
+          () => mockStorageRepository.loadOhosMotionFile(
+            entity,
+            abortTrigger: cancel?.future,
+            onStage: any(named: 'onStage'),
+          ),
+        ).thenAnswer((invocation) async {
           attempts++;
+          final stage = invocation.namedArguments[#onStage] as void Function(String);
+          if (failure == 'extract') stage('timeout');
+          if (failure == 'existing') stage('empty');
+          if (failure == 'none') {
+            stage('error');
+            stage('export');
+          }
           if (failure == 'timeout') throw TimeoutException('motion');
           if (failure == 'manual') {
             throw PlatformException(code: 'live photo error', message: 'Permission denied');
@@ -187,7 +210,10 @@ void main() {
         var stillUploaded = false;
         final stages = <String>[];
         final callbacks = UploadCallbacks(
-          onMotionStage: stages.add,
+          onMotionStage: (id, label, deadline) {
+            expect(id, asset.id);
+            stages.add(label);
+          },
           onProgress: (id, name, bytes, total) => progress.add(bytes / total),
           onStillUploaded: (id, message) {
             stillUploaded = true;
@@ -206,6 +232,9 @@ void main() {
         expect(stages, [
           t.ohos_backup_read_photo,
           t.ohos_backup_extract_video,
+          if (failure == 'extract') t.ohos_backup_fast_timeout,
+          if (failure == 'existing') t.ohos_backup_fast_empty,
+          if (complete) ...[t.ohos_backup_fast_error, t.ohos_backup_export_video],
           if (complete || failure == 'upload') t.ohos_backup_upload_video,
           if (failure != 'upload' && failure != 'existing') t.ohos_backup_upload_photo,
           if (complete) t.ohos_backup_save_result,
@@ -227,6 +256,7 @@ void main() {
         }
         if (failure == 'existing') {
           expect(errors.single, contains('ohos_backup_still_exists'));
+          expect(errors.single, contains(t.ohos_backup_fast_failed));
         }
         if (failure == 'extract' || failure == 'timeout' || failure == 'manual') {
           expect(progress, [0.25]);

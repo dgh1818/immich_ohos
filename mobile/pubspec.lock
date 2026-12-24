@@ -1436,7 +1436,7 @@ packages:
     description:
       path: "."
       ref: HEAD
-      resolved-ref: "50ed46e4d8873da5de896cac95eb6565c9ce3011"
+      resolved-ref: "5e80c3d7f084383d3a7061b6afa28abacd070018"
       url: "https://github.com/dgh1818/flutter_photo_manager.git"
     source: git
     version: "3.9.0"

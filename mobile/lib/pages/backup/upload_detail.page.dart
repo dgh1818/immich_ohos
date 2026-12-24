@@ -5,6 +5,7 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/presentation/widgets/backup/motion_countdown.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/backup/backup.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
@@ -182,9 +183,9 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
               if (item != null) {
                 return _buildCurrentUploadCard(context, item);
               } else {
-                return _buildPlaceholderCard(context);
+                return CurrentPlatform.isOhos ? const SizedBox.shrink() : _buildPlaceholderCard(context);
               }
-            }, childCount: CurrentPlatform.isOhos && uploadingItems.isEmpty ? 0 : _maxSlots),
+            }, childCount: _maxSlots),
           ),
         ),
 
@@ -321,6 +322,8 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
   Widget _buildCurrentUploadCard(BuildContext context, UploadStatus item) {
     final double progressPercentage = (item.progress * 100).clamp(0, 100);
     final isFailed = item.isFailed == true;
+    final stage = isFailed ? null : item.motionStage;
+    final deadline = item.motionDeadline;
 
     return Card(
       elevation: 0,
@@ -361,7 +364,7 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
                       Text(
                         isFailed
                             ? item.error ?? context.t.errors.unable_to_upload_file
-                            : "${formatHumanReadableBytes(item.fileSize, 1)} • ${item.networkSpeedAsString}",
+                            : stage ?? "${formatHumanReadableBytes(item.fileSize, 1)} • ${item.networkSpeedAsString}",
                         style: context.textTheme.labelLarge?.copyWith(
                           color: isFailed
                               ? context.colorScheme.error
@@ -375,7 +378,7 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
                         ClipRRect(
                           borderRadius: const BorderRadius.all(Radius.circular(4)),
                           child: LinearProgressIndicator(
-                            value: item.progress,
+                            value: stage == null ? item.progress : null,
                             backgroundColor: context.colorScheme.primary.withValues(alpha: 0.2),
                             valueColor: AlwaysStoppedAnimation(context.colorScheme.primary),
                             minHeight: 4,
@@ -390,6 +393,10 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
                   width: 48,
                   child: isFailed
                       ? Icon(Icons.error_rounded, color: context.colorScheme.error, size: 28)
+                      : stage != null
+                      ? deadline == null
+                            ? const Icon(Icons.hourglass_top)
+                            : MotionCountdown(deadline)
                       : Text(
                           "${progressPercentage.toStringAsFixed(0)}%",
                           textAlign: TextAlign.right,

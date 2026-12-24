@@ -154,7 +154,11 @@ class StorageRepository {
     }
   }
 
-  Future<File?> loadOhosMotionFile(AssetEntity entity, {Future<void>? abortTrigger}) async {
+  Future<File?> loadOhosMotionFile(
+    AssetEntity entity, {
+    Future<void>? abortTrigger,
+    void Function(String)? onStage,
+  }) async {
     if (!entity.isLivePhoto) {
       return null;
     }
@@ -179,10 +183,27 @@ class StorageRepository {
       );
     }
 
+    String stage = 'HIGH_QUALITY_MODE';
+    final progress = Platform.operatingSystem == 'ohos'
+        ? PMProgressHandler(
+            onMotionStage: (reason, code) {
+              if (result.isCompleted) {
+                return;
+              }
+              if (reason == 'export') {
+                stage = 'requestContent ($stage)';
+              } else {
+                stage = 'FAST_MODE ($reason)';
+                log.severe('OHOS motion HIGH_QUALITY_MODE -> $stage, code=$code [${entity.id}]');
+              }
+              onStage?.call(reason);
+            },
+          )
+        : null;
     final abort = abortTrigger?.asStream().listen((_) => cancel());
     final deadline = Timer(motionTimeout, () => cancel(timedOut: true));
     try {
-      final request = entity.loadFile(withSubtype: true, cancelToken: token);
+      final request = entity.loadFile(withSubtype: true, cancelToken: token, progressHandler: progress);
       unawaited(
         request.then<void>(
           (file) {
@@ -207,7 +228,11 @@ class StorageRepository {
         throw FileSystemException('Motion video not found', file.path);
       }
       return file;
+    } catch (error, stack) {
+      log.severe('OHOS motion extraction failed during $stage [${entity.id}]', error, stack);
+      rethrow;
     } finally {
+      progress?.dispose();
       deadline.cancel();
       unawaited(abort?.cancel());
     }

@@ -35,7 +35,7 @@ class UploadCallbacks {
   final void Function(String id, String errorMessage)? onError;
   final void Function(String id, String message)? onStillUploaded;
   final void Function(String id, double progress)? onICloudProgress;
-  final void Function(String stage)? onMotionStage;
+  final void Function(String id, String stage, DateTime? deadline)? onMotionStage;
 
   const UploadCallbacks({
     this.onProgress,
@@ -379,14 +379,16 @@ class ForegroundUploadService {
       }
     }
 
-    void beginStage(String label) {
+    void beginStage(String label, {DateTime? deadline}) {
       stall?.cancel();
       stage = label;
       sent = total = 0;
       lastProgress = DateTime.now();
       // Extraction already has its own deadline and error log.
-      if (label != t.ohos_backup_extract_video) stall = Timer(interval, reportStall);
-      callbacks.onMotionStage?.call(label);
+      if (deadline == null) {
+        stall = Timer(interval, reportStall);
+      }
+      callbacks.onMotionStage?.call(asset.id, label, deadline);
     }
 
     void trackProgress(int bytes, int size) {
@@ -469,16 +471,30 @@ class ForegroundUploadService {
       }
 
       if (motion && file != null) {
-        beginStage(t.ohos_backup_extract_video);
+        final deadline = DateTime.now().add(StorageRepository.motionTimeout);
+        beginStage(t.ohos_backup_extract_video, deadline: deadline);
+        String? extractionFailure;
         try {
-          livePhotoFile = await _storageRepository.loadOhosMotionFile(entity, abortTrigger: cancelToken?.future);
+          livePhotoFile = await _storageRepository.loadOhosMotionFile(
+            entity,
+            abortTrigger: cancelToken?.future,
+            onStage: (reason) {
+              extractionFailure = reason == 'export' ? t.ohos_backup_export_failed : t.ohos_backup_fast_failed;
+              callbacks.onMotionStage?.call(asset.id, switch (reason) {
+                'export' => t.ohos_backup_export_video,
+                'timeout' => t.ohos_backup_fast_timeout,
+                'empty' => t.ohos_backup_fast_empty,
+                _ => t.ohos_backup_fast_error,
+              }, deadline);
+            },
+          );
           if (livePhotoFile == null && cancelToken?.isCompleted != true) {
             throw StateError('No motion video returned by the gallery');
           }
-        } catch (error, stack) {
+        } catch (error) {
           if (cancelToken?.isCompleted == true) return;
-          _logger.severe('OHOS motion extraction failed', error, stack);
-          motionError = error is TimeoutException ? t.ohos_backup_extract_timeout : error.toString();
+          motionError =
+              extractionFailure ?? (error is TimeoutException ? t.ohos_backup_extract_timeout : error.toString());
           if (userId != null && await _backupRepository.hasUploadedStill(userId, asset.checksum)) {
             callbacks.onError?.call(asset.localId!, '${t.ohos_backup_still_exists}\n$motionError');
             return;

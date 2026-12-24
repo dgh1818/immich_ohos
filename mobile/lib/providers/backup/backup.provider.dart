@@ -38,6 +38,8 @@ abstract class UploadStatus with _$UploadStatus {
     required String networkSpeedAsString,
     bool? isFailed,
     String? error,
+    String? motionStage,
+    DateTime? motionDeadline,
   }) = _UploadStatus;
 }
 
@@ -584,6 +586,25 @@ class BackupNotifier extends StateNotifier<BackupState> {
       onlyId: retryId,
       remoteSyncComplete: remoteSyncComplete,
       callbacks: UploadCallbacks(
+        onMotionStage: (id, label, deadline) {
+          if (!mounted || cancelToken.isCompleted) {
+            return;
+          }
+          state = state.copyWith(
+            uploadItems: {
+              ...state.uploadItems,
+              id: UploadStatus(
+                taskId: id,
+                filename: Uri.tryParse(id)?.pathSegments.lastOrNull ?? id,
+                progress: 0,
+                fileSize: 0,
+                networkSpeedAsString: '',
+                motionStage: label,
+                motionDeadline: deadline,
+              ),
+            },
+          );
+        },
         onProgress: _handleForegroundBackupProgress,
         onSuccess: _handleForegroundBackupSuccess,
         onError: _handleForegroundBackupError,
@@ -639,6 +660,8 @@ class BackupNotifier extends StateNotifier<BackupState> {
           localAssetId: currentItem.copyWith(
             isFailed: false,
             error: null,
+            motionStage: null,
+            motionDeadline: null,
             filename: filename,
             progress: progress,
             fileSize: totalBytes,

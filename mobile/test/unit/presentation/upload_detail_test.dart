@@ -18,6 +18,23 @@ class _RetryNotifier extends BackupNotifier {
   _RetryNotifier(MockBackgroundUploadService background)
     : super(MockForegroundUploadService(), background, UploadSpeedManager());
 
+  void showExtraction() {
+    final id = LocalAssetStub.image1.id;
+    state = state.copyWith(
+      uploadItems: {
+        id: UploadStatus(
+          taskId: id,
+          filename: 'sample.jpg',
+          progress: 0,
+          fileSize: 0,
+          networkSpeedAsString: '',
+          motionStage: 'FAST_MODE',
+          motionDeadline: DateTime.now().add(const Duration(seconds: 19)),
+        ),
+      },
+    );
+  }
+
   final retries = <String>[];
   final done = Completer<void>();
 
@@ -61,6 +78,12 @@ void main() {
       notifier.done.complete();
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.refresh), findsOneWidget);
+      notifier.showExtraction();
+      await tester.pump();
+      expect(find.text('FAST_MODE'), findsOneWidget);
+      expect(find.text('00:19'), findsOneWidget);
+      expect(find.text('0%'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }

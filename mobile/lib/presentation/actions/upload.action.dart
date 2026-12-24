@@ -6,8 +6,8 @@ import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
-import 'package:immich_mobile/infrastructure/repositories/storage.repository.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
+import 'package:immich_mobile/presentation/widgets/backup/motion_countdown.dart';
 import 'package:immich_mobile/providers/backup/asset_upload_progress.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
@@ -45,14 +45,14 @@ class UploadAction extends AssetActionBuilder {
       // The dialog is not awaited: it stays up while the upload runs and is
       // dismissed below, unless the user cancelled it themselves first
       var isDialogOpen = true;
-      final stage = ValueNotifier<String?>(null);
+      final stage = ValueNotifier<(String, DateTime?)?>(null);
       unawaited(
         showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => ValueListenableBuilder<String?>(
+          builder: (_) => ValueListenableBuilder<(String, DateTime?)?>(
             valueListenable: stage,
-            builder: (_, label, _) => _UploadProgressDialog(stage: label),
+            builder: (_, label, _) => _UploadProgressDialog(stage: label?.$1, deadline: label?.$2),
           ),
         ).whenComplete(() {
           isDialogOpen = false;
@@ -65,8 +65,10 @@ class UploadAction extends AssetActionBuilder {
           context,
           ref,
           assets,
-          onMotionStage: (label) {
-            if (isDialogOpen) stage.value = label;
+          onMotionStage: (label, deadline) {
+            if (isDialogOpen) {
+              stage.value = (label, deadline);
+            }
           },
         );
       } finally {
@@ -85,7 +87,7 @@ Future<void> uploadAssets(
   BuildContext context,
   WidgetRef ref,
   List<LocalAsset> assets, {
-  ValueChanged<String>? onMotionStage,
+  void Function(String, DateTime?)? onMotionStage,
 }) async {
   final progress = ref.read(assetUploadProgressProvider.notifier);
   final uploads = ref.read(foregroundUploadServiceProvider);
@@ -107,10 +109,10 @@ Future<void> uploadAssets(
       cancelToken: cancelToken,
       callbacks: UploadCallbacks(
         onMotionStage: assets.length == 1 && onMotionStage != null
-            ? (label) {
+            ? (_, label, deadline) {
                 if (cancelToken.isCompleted) return;
                 progress.setProgress(assets.single.id, 0.0);
-                onMotionStage(label);
+                onMotionStage(label, deadline);
               }
             : null,
         onProgress: (id, _, bytes, total) => progress.setProgress(id, total > 0 ? bytes / total : 0.0),
@@ -148,7 +150,8 @@ Future<void> uploadAssets(
 
 class _UploadProgressDialog extends ConsumerWidget {
   final String? stage;
-  const _UploadProgressDialog({this.stage});
+  final DateTime? deadline;
+  const _UploadProgressDialog({this.stage, this.deadline});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -159,16 +162,7 @@ class _UploadProgressDialog extends ConsumerWidget {
     final hasError = progressMap.values.any((value) => value < 0);
 
     return AlertDialog(
-      title: stage == context.t.ohos_backup_extract_video
-          ? StreamBuilder<int>(
-              stream: Stream.periodic(
-                const Duration(seconds: 1),
-                (i) => StorageRepository.motionTimeout.inSeconds - i - 1,
-              ).take(StorageRepository.motionTimeout.inSeconds),
-              initialData: StorageRepository.motionTimeout.inSeconds,
-              builder: (_, seconds) => Text('$stage (00:${seconds.data.toString().padLeft(2, '0')})'),
-            )
-          : Text(stage ?? context.t.uploading),
+      title: deadline == null ? Text(stage ?? context.t.uploading) : MotionCountdown(deadline!, label: stage),
       content: Column(
         mainAxisSize: .min,
         children: [
