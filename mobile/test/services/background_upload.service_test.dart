@@ -112,6 +112,40 @@ void main() {
       verify(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).called(1);
     });
 
+    test('OHOS queues the visible fallback and continues with the next photo without confirmation', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final live = LocalAssetStub.image1;
+      final next = LocalAssetStub.image2;
+      final entity = MockAssetEntity();
+      final photo = MockAssetEntity();
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => photo.isLivePhoto).thenReturn(false);
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(() => mockBackupRepository.externalVideoMatchingEnabled()).thenAnswer((_) async => false);
+      when(() => mockBackupRepository.externalPhotoMatchingEnabled()).thenAnswer((_) async => false);
+      when(
+        () => mockBackupRepository.getCandidates('user', applyExternalMatching: true, remoteSyncComplete: true),
+      ).thenAnswer((_) async => [live, next]);
+      when(() => mockStorageRepository.getAssetEntityForAsset(live)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.getAssetEntityForAsset(next)).thenAnswer((_) async => photo);
+      when(() => mockStorageRepository.loadOhosMotionFile(entity)).thenThrow(TimeoutException('motion'));
+      when(() => mockBackupRepository.hasUploadedStill('user', live.checksum)).thenAnswer((_) async => false);
+      for (final asset in [live, next]) {
+        when(
+          () => mockStorageRepository.getFileForAsset(asset.id),
+        ).thenAnswer((_) async => File('/gallery/${asset.id}.jpg'));
+        when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => asset.name);
+      }
+      when(() => mockUploadRepository.enqueueBackgroundAll(any())).thenAnswer((_) async => [true, true]);
+      await sut.uploadBackupCandidates('user', remoteSyncComplete: true);
+      final queued =
+          verify(() => mockUploadRepository.enqueueBackgroundAll(captureAny())).captured.single as List<UploadTask>;
+      expect(queued.map((task) => task.taskId), [live.id, next.id]);
+      expect(jsonDecode(queued.first.metaData)['stillOnly'], true);
+      expect(jsonDecode(queued.last.metaData)['stillOnly'], isNull);
+    });
+
     test('OHOS worker cancellation releases a pending motion read and stops the batch', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -166,18 +200,39 @@ void main() {
       verifyNever(() => mockAssetMediaRepository.getOriginalFilename(asset.id));
     });
 
-    test('OHOS skips the background task when motion extraction fails', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final asset = LocalAssetStub.image1;
-      final entity = MockAssetEntity();
-      when(() => entity.isLivePhoto).thenReturn(true);
-      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
-      when(() => mockStorageRepository.loadOhosMotionFile(entity)).thenAnswer((_) async => null);
-      expect(await sut.getUploadTask(asset), isNull);
-      verify(() => mockStorageRepository.loadOhosMotionFile(entity)).called(1);
-      verifyNever(() => mockStorageRepository.getFileForAsset(asset.id));
-    });
+    for (final failure in ['empty', 'timeout', 'existing']) {
+      test('OHOS automatically queues a visible still after extraction failure ($failure)', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final asset = LocalAssetStub.image1;
+        final entity = MockAssetEntity();
+        when(() => entity.isLivePhoto).thenReturn(true);
+        when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+        when(() => mockStorageRepository.loadOhosMotionFile(entity)).thenAnswer((_) async {
+          if (failure == 'timeout') throw TimeoutException('motion');
+          return null;
+        });
+        when(
+          () => mockBackupRepository.hasUploadedStill('user', asset.checksum),
+        ).thenAnswer((_) async => failure == 'existing');
+        when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => File('/gallery/live.jpg'));
+        when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => 'live.jpg');
+        final task = await sut.getUploadTask(asset, userId: 'user');
+        verify(() => mockStorageRepository.loadOhosMotionFile(entity)).called(1);
+        if (failure == 'existing') {
+          expect(task, isNull);
+          verifyNever(() => mockStorageRepository.getFileForAsset(asset.id));
+          return;
+        }
+        expect(task!.group, kBackupGroup);
+        expect(task.filename, 'live.jpg');
+        expect(task.fields, isNot(contains('visibility')));
+        expect(task.fields, isNot(contains('livePhotoVideoId')));
+        expect(task, isNot(isA<MultiUploadTask>()));
+        expect(UploadTaskMetadata.fromJson(task.metaData).isLivePhotos, isFalse);
+        expect(jsonDecode(task.metaData)['stillOnly'], isTrue);
+      });
+    }
 
     test('OHOS queues only the extracted video and links the original still after task restoration', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.ohos;

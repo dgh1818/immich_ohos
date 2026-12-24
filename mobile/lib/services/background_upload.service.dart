@@ -81,7 +81,7 @@ abstract class UploadTaskMetadata with _$UploadTaskMetadata {
   factory UploadTaskMetadata.fromJson(String source) =>
       UploadTaskMetadata.fromMap(json.decode(source) as Map<String, dynamic>);
 
-  String toJson() => json.encode(toMap());
+  String toJson({bool stillOnly = false}) => json.encode({...toMap(), if (stillOnly) 'stillOnly': true});
 }
 
 /// Service for handling background uploads using iOS URLSession (background_downloader)
@@ -250,17 +250,36 @@ class BackgroundUploadService {
     _logger.info("Found ${candidates.length} backup candidates for background tasks");
 
     const batchSize = 100;
-    final batch = candidates.take(batchSize).toList();
-    final List<UploadTask> tasks = [];
+    var batch = candidates.take(batchSize).toList();
+    if (CurrentPlatform.isOhos && candidates.length > 1 && batch.any((asset) => asset.isMotionPhoto)) {
+      // Keep repeated extraction failures from monopolizing the scheduler's first 100 slots.
+      final pending = (await _backupRepository.getCandidates(userId, pendingMotion: true)).map((a) => a.id).toSet();
+      if (pending.isNotEmpty) {
+        batch = candidates
+            .where((a) => !pending.contains(a.id))
+            .followedBy(candidates.where((a) => pending.contains(a.id)))
+            .take(batchSize)
+            .toList();
+      }
+    }
+    var tasks = <UploadTask>[];
+    final preparing = Stopwatch()..start();
 
     try {
       for (final asset in batch) {
         if (shouldAbortQueuingTasks || cancellation?.isCompleted == true) {
           break;
         }
-        final task = await getUploadTask(asset, cancellation: cancellation);
+        final task = await getUploadTask(asset, cancellation: cancellation, userId: userId);
         if (task != null) {
           tasks.add(task);
+        }
+        // A second slow gallery read must not hold up the files already prepared.
+        if (CurrentPlatform.isOhos && tasks.isNotEmpty && preparing.elapsed >= StorageRepository.motionTimeout) {
+          final ready = tasks;
+          tasks = [];
+          await _enqueuePrepared(ready, batch, userId, remoteSyncComplete, cancellation);
+          preparing.reset();
         }
       }
     } catch (_) {
@@ -270,6 +289,16 @@ class BackgroundUploadService {
       rethrow;
     }
 
+    if (tasks.isNotEmpty) await _enqueuePrepared(tasks, batch, userId, remoteSyncComplete, cancellation);
+  }
+
+  Future<void> _enqueuePrepared(
+    List<UploadTask> tasks,
+    List<LocalAsset> batch,
+    String userId,
+    bool remoteSyncComplete,
+    Completer<void>? cancellation,
+  ) async {
     if (cancellation?.isCompleted == true) {
       for (final task in tasks) {
         await _deleteUploadCopies(task);
@@ -466,7 +495,9 @@ class BackgroundUploadService {
         return;
       }
 
-      final metadata = UploadTaskMetadata.fromJson(update.task.metaData);
+      final data = jsonDecode(update.task.metaData) as Map<String, dynamic>;
+      if (data['stillOnly'] == true) return;
+      final metadata = UploadTaskMetadata.fromMap(data);
       // The video half of a live photo carries isLivePhotos; the still that follows is the final asset
       if (metadata.isLivePhotos) {
         return;
@@ -504,6 +535,7 @@ class BackgroundUploadService {
     LocalAsset asset, {
     String group = kBackupGroup,
     int? priority,
+    String? userId,
     Completer<void>? cancellation,
   }) async {
     final entity = await _storageRepository.getAssetEntityForAsset(asset);
@@ -521,13 +553,17 @@ class BackgroundUploadService {
     /// We implement two separate upload groups for this, the normal one for the video file
     /// and the higher priority group for the photo file because the video file is already uploaded.
 
-    if (entity.isLivePhoto) {
+    var uploadVideo = entity.isLivePhoto;
+    if (uploadVideo) {
       if (CurrentPlatform.isOhos) {
         if (cancellation?.isCompleted == true) {
           return null;
         }
         try {
           file = await _storageRepository.loadOhosMotionFile(entity, abortTrigger: cancellation?.future);
+          if (file == null && cancellation?.isCompleted != true) {
+            throw StateError('No motion video returned by the gallery');
+          }
           if (cancellation?.isCompleted == true) {
             if (file != null) {
               await deleteOhosUploadCache(file);
@@ -535,8 +571,12 @@ class BackgroundUploadService {
             return null;
           }
         } catch (error, stack) {
+          if (cancellation?.isCompleted == true || shouldAbortQueuingTasks) return null;
           _logger.severe('Motion extraction failed for ${asset.id}', error, stack);
-          return null;
+          if (userId != null && await _backupRepository.hasUploadedStill(userId, asset.checksum)) return null;
+          if (cancellation?.isCompleted == true || shouldAbortQueuingTasks) return null;
+          uploadVideo = false;
+          file = await _storageRepository.getFileForAsset(asset.id);
         }
       } else {
         file = await _storageRepository.getMotionFileForAsset(asset);
@@ -561,16 +601,16 @@ class BackgroundUploadService {
 
     final String metadata = UploadTaskMetadata(
       localAssetId: asset.id,
-      isLivePhotos: entity.isLivePhoto,
+      isLivePhotos: uploadVideo,
       livePhotoVideoId: '',
       checksum: asset.checksum,
-    ).toJson();
+    ).toJson(stillOnly: entity.isLivePhoto && !uploadVideo);
 
     final requiresWiFi = _shouldRequireWiFi(asset);
 
     return buildUploadTask(
       file,
-      livePhotoContentIdentifier: CurrentPlatform.isOhos && entity.isLivePhoto
+      livePhotoContentIdentifier: CurrentPlatform.isOhos && uploadVideo
           ? ohosLivePhotoContentIdentifier(asset.id)
           : null,
       createdAt: asset.createdAt,
@@ -583,11 +623,11 @@ class BackgroundUploadService {
       isFavorite: asset.isFavorite,
       requiresWiFi: requiresWiFi,
       // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
-      fields: entity.isLivePhoto ? {'visibility': api.AssetVisibility.hidden.toString()} : null,
-      cloudId: entity.isLivePhoto ? null : asset.cloudId,
-      adjustmentTime: entity.isLivePhoto ? null : asset.adjustmentTime?.toIso8601String(),
-      latitude: entity.isLivePhoto ? null : asset.latitude?.toString(),
-      longitude: entity.isLivePhoto ? null : asset.longitude?.toString(),
+      fields: uploadVideo ? {'visibility': api.AssetVisibility.hidden.toString()} : null,
+      cloudId: uploadVideo ? null : asset.cloudId,
+      adjustmentTime: uploadVideo ? null : asset.adjustmentTime?.toIso8601String(),
+      latitude: uploadVideo ? null : asset.latitude?.toString(),
+      longitude: uploadVideo ? null : asset.longitude?.toString(),
     );
   }
 

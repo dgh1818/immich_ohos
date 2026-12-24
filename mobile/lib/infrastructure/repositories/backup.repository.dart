@@ -248,6 +248,8 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
 
   Future<List<LocalAsset>> getCandidates(
     String userId, {
+    String? onlyId,
+    bool pendingMotion = false,
     bool onlyHashed = true,
     bool applyExternalMatching = false,
     bool remoteSyncComplete = false,
@@ -274,7 +276,13 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
               _db.remoteAssetEntity.selectOnly()
                 ..addColumns([_db.remoteAssetEntity.checksum])
                 ..where(
-                  CustomExpression<bool>(ohosLivePhotoChecksumMatch('local_asset_entity', 'remote_asset_entity')) &
+                  CustomExpression<bool>(
+                        ohosLivePhotoChecksumMatch(
+                          'local_asset_entity',
+                          'remote_asset_entity',
+                          isOhos: pendingMotion ? true : null,
+                        ),
+                      ) &
                       (Platform.operatingSystem == 'ohos' ? FunctionCallExpression<bool>('likely', [owner]) : owner),
                 ),
             ) &
@@ -287,6 +295,24 @@ class BackupRepository extends DatabaseAccessor<Drift> with $BackupRepositoryMix
       query.where((lae) => lae.checksum.isNotNull());
     }
 
+    if (onlyId != null) query.where((lae) => lae.id.equals(onlyId));
+    if (pendingMotion) {
+      final remote = _db.remoteAssetEntity;
+      query.where(
+        (lae) =>
+            lae.playbackStyle.equalsValue(AssetPlaybackStyle.livePhoto) &
+            existsQuery(
+              remote.selectOnly()
+                ..addColumns([remote.id])
+                ..where(
+                  owner &
+                      remote.checksum.equalsExp(lae.checksum) &
+                      remote.deletedAt.isNull() &
+                      remote.type.equalsValue(AssetType.image),
+                ),
+            ),
+      );
+    }
     final assets = await query.map((localAsset) => localAsset.toDto()).get();
     if (!applyExternalMatching) {
       return assets;

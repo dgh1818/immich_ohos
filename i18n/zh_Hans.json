@@ -1645,6 +1645,8 @@
   "ohos_backup_download_failed": "无法从系统图库下载原始照片或视频。",
   "ohos_backup_file_failed": "无法读取设备上的原始照片或视频。",
   "ohos_backup_still_exists": "动态照片的视频提取失败，服务器上已有静态图。",
+  "ohos_backup_retry_wifi": "当前备份设置要求使用 Wi-Fi，请连接后重试。",
+  "ohos_backup_motion_pending": "静态图已备份，动态视频待补传。",
   "ohos_backup_still_only": "动态照片的视频提取失败，已上传静态图。",
   "ohos_backup_video_failed": "动态视频上传失败，请重试。",
   "ohos_backup_read_photo": "正在读取原图",

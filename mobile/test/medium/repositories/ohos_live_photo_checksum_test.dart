@@ -103,6 +103,8 @@ void main() {
       asset_id TEXT, original_checksum TEXT, upload_checksum TEXT)''');
     await ctx.newLocalAsset(id: 'phone', checksum: 'same');
     await ctx.newRemoteAsset(id: 'server', ownerId: user, checksum: 'same');
+    final album = await ctx.newLocalAlbum(backupSelection: BackupSelection.selected);
+    await ctx.newLocalAlbumAsset(albumId: album.id, assetId: 'phone');
     final backup = BackupRepository(ctx.db);
     expect(await backup.hasUploadedStill(user, 'same'), isTrue);
     expect(await backup.hasUploadedStill('other', 'same'), isFalse);
@@ -120,9 +122,13 @@ void main() {
 
     await local.write(const LocalAssetEntityCompanion(playbackStyle: Value(AssetPlaybackStyle.livePhoto)));
     expect(await matchingRows(), 0);
+    expect((await backup.getCandidates(user, pendingMotion: true)).single.id, 'phone');
+    expect(await backup.getCandidates('other', pendingMotion: true), isEmpty);
+    expect(await backup.getCandidates(user, pendingMotion: true, onlyId: 'other'), isEmpty);
     await ctx.newRemoteAsset(id: 'motion', ownerId: user, type: .video);
     await remote.write(const RemoteAssetEntityCompanion(livePhotoVideoId: Value('motion')));
     expect(await matchingRows(), 1);
+    expect(await backup.getCandidates(user, pendingMotion: true), isEmpty);
     await remote.write(const RemoteAssetEntityCompanion(livePhotoVideoId: Value(null)));
     await local.write(const LocalAssetEntityCompanion(playbackStyle: Value(AssetPlaybackStyle.image)));
     expect(await matchingRows(), 1);

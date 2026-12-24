@@ -8,8 +8,16 @@ import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/backup/backup.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
+import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/utils/bytes_units.dart';
 import 'package:path/path.dart' as path;
+
+// A scheduler engine can finish a still upload while the UI is closed.
+final _pendingMotionProvider = FutureProvider.autoDispose<List<LocalAsset>>((ref) async {
+  final userId = ref.watch(currentUserProvider)?.id;
+  if (userId == null) return [];
+  return ref.watch(driftProvider).backupRepository.getCandidates(userId, pendingMotion: true);
+}, dependencies: [currentUserProvider, driftProvider]);
 
 @RoutePage()
 class UploadDetailPage extends ConsumerStatefulWidget {
@@ -22,6 +30,19 @@ class UploadDetailPage extends ConsumerStatefulWidget {
 class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
   final Set<String> _seenTaskIds = {};
   final Set<String> _failedTaskIds = {};
+  String? _retrying;
+
+  Future<void> _retry(String id) async {
+    if (_retrying != null) return;
+    setState(() => _retrying = id);
+    try {
+      await ref.read(backupProvider.notifier).retryOhosUpload(id);
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => _retrying = null);
+    }
+  }
 
   final Map<String, int> _taskSlotAssignments = {};
   static const int _maxSlots = 3;
@@ -65,11 +86,14 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
     for (final item in uploadItems.values) {
       if (item.isFailed == true) {
         _failedTaskIds.add(item.taskId);
+        _seenTaskIds.remove(item.taskId);
       }
     }
 
     for (final item in uploadItems.values) {
-      if (item.progress >= 1.0 && item.isFailed != true && !_failedTaskIds.contains(item.taskId)) {
+      if (item.progress >= 1.0 &&
+          item.isFailed != true &&
+          (CurrentPlatform.isOhos || !_failedTaskIds.contains(item.taskId))) {
         if (!_seenTaskIds.contains(item.taskId)) {
           _seenTaskIds.add(item.taskId);
         }
@@ -78,6 +102,23 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
 
     final uploadingItems = uploadItems.values.where((item) => item.progress < 1.0 && item.isFailed != true).toList();
     final failedItems = uploadItems.values.where((item) => item.isFailed == true).toList();
+
+    if (CurrentPlatform.isOhos) {
+      for (final asset in ref.watch(_pendingMotionProvider).valueOrNull ?? const <LocalAsset>[]) {
+        if (uploadItems.containsKey(asset.id) || _seenTaskIds.contains(asset.id)) continue;
+        failedItems.add(
+          UploadStatus(
+            taskId: asset.id,
+            filename: asset.name,
+            progress: 1,
+            fileSize: 0,
+            networkSpeedAsString: '',
+            isFailed: true,
+            error: context.t.ohos_backup_motion_pending,
+          ),
+        );
+      }
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -143,7 +184,7 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
               } else {
                 return _buildPlaceholderCard(context);
               }
-            }, childCount: 3),
+            }, childCount: CurrentPlatform.isOhos && uploadingItems.isEmpty ? 0 : _maxSlots),
           ),
         ),
 
@@ -405,7 +446,16 @@ class _UploadDetailPageState extends ConsumerState<UploadDetailPage> {
                 ),
               ),
               const SizedBox(width: 12),
-              Icon(Icons.error_rounded, color: context.colorScheme.error, size: 28),
+              if (CurrentPlatform.isOhos)
+                _retrying == item.taskId
+                    ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                    : IconButton(
+                        tooltip: context.t.retry,
+                        icon: const Icon(Icons.refresh),
+                        onPressed: _retrying == null ? () => _retry(item.taskId) : null,
+                      )
+              else
+                Icon(Icons.error_rounded, color: context.colorScheme.error, size: 28),
             ],
           ),
         ),

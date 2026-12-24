@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
@@ -12,6 +13,7 @@ import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/extensions/string_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/platform/background_worker_lock_api.g.dart';
 import 'package:immich_mobile/platform/native_sync_api_ohos.g.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
@@ -220,15 +222,22 @@ class BackupNotifier extends StateNotifier<BackupState> {
     final isOhos = CurrentPlatform.isOhos;
     final isBackup = update.task.group == kBackupGroup || update.task.group == kBackupLivePhotoGroup;
     var isLivePhotoVideo = false;
+    var stillOnly = false;
     if (isOhos && isBackup && update.status == TaskStatus.complete && update.task.metaData.isNotEmpty) {
       try {
-        isLivePhotoVideo = UploadTaskMetadata.fromJson(update.task.metaData).isLivePhotos;
+        final data = jsonDecode(update.task.metaData) as Map<String, dynamic>;
+        isLivePhotoVideo = UploadTaskMetadata.fromMap(data).isLivePhotos;
+        stillOnly = data['stillOnly'] == true;
       } catch (_) {
         // Older upload tasks may not have valid metadata.
       }
     }
     switch (update.status) {
       case TaskStatus.complete:
+        if (stillOnly) {
+          _handleForegroundBackupError(taskId, StaticTranslations.instance.ohos_backup_still_only, stillUploaded: true);
+          break;
+        }
         final isBackedUp = isOhos
             ? isBackup && !isLivePhotoVideo && state.remainderCount > 0
             : update.task.group == kBackupGroup;
@@ -323,6 +332,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
     final filename = update.task.displayName;
     final currentItem = state.uploadItems[taskId];
     if (currentItem != null) {
+      if (currentItem.isFailed == true && update.progress >= 1) return;
       if (update.progress == progressCanceled) {
         _removeUploadItem(taskId);
         return;
@@ -332,11 +342,13 @@ class BackupNotifier extends StateNotifier<BackupState> {
           ...state.uploadItems,
           taskId: update.hasExpectedFileSize
               ? currentItem.copyWith(
+                  isFailed: false,
+                  error: null,
                   progress: update.progress,
                   fileSize: update.expectedFileSize,
                   networkSpeedAsString: update.networkSpeedAsString,
                 )
-              : currentItem.copyWith(progress: update.progress),
+              : currentItem.copyWith(progress: update.progress, isFailed: false, error: null),
         },
       );
     } else {
@@ -413,8 +425,18 @@ class BackupNotifier extends StateNotifier<BackupState> {
   Future<void> startForegroundBackup(String userId, {bool remoteSyncComplete = false}) =>
       _startForegroundBackup(userId, remoteSyncComplete: remoteSyncComplete);
 
+  Future<void> retryOhosUpload(String taskId) async {
+    final userId = _ref?.read(currentUserProvider)?.id;
+    if (!CurrentPlatform.isOhos || userId == null || _rescanSuspended) return;
+    await _foregroundRunFinished?.future;
+    if (!mounted || _rescanSuspended || _ref?.read(currentUserProvider)?.id != userId) return;
+    final synced = _ref?.read(syncStatusProvider).remoteSyncStatus == SyncStatus.success;
+    await _startForegroundBackup(userId, remoteSyncComplete: synced, retryId: taskId);
+  }
+
   Future<void> _startForegroundBackup(
     String userId, {
+    String? retryId,
     required bool remoteSyncComplete,
     bool recheckAfterNativeTasks = false,
   }) async {
@@ -434,7 +456,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
 
     try {
       await _withOhosUploadLock(
-        () => _uploadForeground(userId, cancelToken, remoteSyncComplete, recheckAfterNativeTasks),
+        () => _uploadForeground(userId, cancelToken, remoteSyncComplete, recheckAfterNativeTasks, retryId),
         cancelToken,
       );
     } finally {
@@ -499,6 +521,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
     Completer<void> cancelToken,
     bool remoteSyncComplete,
     bool recheckAfterNativeTasks,
+    String? retryId,
   ) async {
     // TODO: Once the tmp cleanup is fixed, revert this and handle it differently.
     // Since we clean up tmp files whenever a foreground upload starts, we need to cancel ongoing background uploads.
@@ -516,7 +539,11 @@ class BackupNotifier extends StateNotifier<BackupState> {
       final matchVideos = await _backgroundUploadService.externalVideoMatchingEnabled();
       final matchPhotos = await _backgroundUploadService.externalPhotoMatchingEnabled();
       final externalMatching = matchVideos || matchPhotos;
-      if (externalMatching) {
+      if (externalMatching && retryId != null && !remoteSyncComplete) {
+        _handleForegroundBackupError(retryId, StaticTranslations.instance.backup_error_sync_failed);
+        return;
+      }
+      if (externalMatching && retryId == null) {
         if (!remoteSyncComplete) {
           if (matchVideos) {
             await _backgroundUploadService.cancelQueuedVideoTasks();
@@ -539,8 +566,8 @@ class BackupNotifier extends StateNotifier<BackupState> {
       if (cancelToken.isCompleted || !mounted) {
         return;
       }
-      if (tasks.isNotEmpty) {
-        if (externalMatching || recheckAfterNativeTasks) {
+      if (tasks.isNotEmpty && (retryId == null || tasks.any((task) => task.taskId == retryId))) {
+        if (retryId == null && (externalMatching || recheckAfterNativeTasks)) {
           _rescanOnNativeDrainUserId = userId;
           // Also handle a queue that empties between the read and resume.
           unawaited(_rescanAfterNativeQueueDrain());
@@ -554,6 +581,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
     return _foregroundUploadService.uploadCandidates(
       userId,
       cancelToken,
+      onlyId: retryId,
       remoteSyncComplete: remoteSyncComplete,
       callbacks: UploadCallbacks(
         onProgress: _handleForegroundBackupProgress,
@@ -609,6 +637,8 @@ class BackupNotifier extends StateNotifier<BackupState> {
         uploadItems: {
           ...state.uploadItems,
           localAssetId: currentItem.copyWith(
+            isFailed: false,
+            error: null,
             filename: filename,
             progress: progress,
             fileSize: totalBytes,
@@ -641,12 +671,19 @@ class BackupNotifier extends StateNotifier<BackupState> {
       _logger.warning("Skip _handleForegroundBackupSuccess: notifier disposed");
       return;
     }
+    final item = state.uploadItems[localAssetId];
+    if (CurrentPlatform.isOhos && item != null && (item.isFailed == true || item.progress < 1)) {
+      state = state.copyWith(
+        uploadItems: {...state.uploadItems, localAssetId: item.copyWith(progress: 1, isFailed: false, error: null)},
+      );
+    }
+    final completed = state.uploadItems[localAssetId];
     state = state.copyWith(backupCount: state.backupCount + 1, remainderCount: state.remainderCount - 1);
     _updateOhosBackgroundTransferProgress(localAssetId, state.uploadItems[localAssetId]?.filename ?? localAssetId);
     _uploadSpeedManager.removeTask(localAssetId);
 
     Future.delayed(const Duration(milliseconds: 1000), () {
-      _removeUploadItem(localAssetId);
+      if (mounted && identical(state.uploadItems[localAssetId], completed)) _removeUploadItem(localAssetId);
     });
   }
 

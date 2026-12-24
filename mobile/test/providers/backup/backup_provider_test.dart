@@ -362,6 +362,34 @@ void main() {
     ).called(1);
   });
 
+  test('OHOS background still completion stays retryable even without a progress event', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final updates = StreamController<TaskStatusUpdate>.broadcast(sync: true);
+    addTearDown(updates.close);
+    when(() => backgroundUploadService.taskStatusStream).thenAnswer((_) => updates.stream);
+    notifier.dispose();
+    notifier = BackupNotifier(foregroundUploadService, backgroundUploadService, UploadSpeedManager());
+    mockCounts(total: 1, remainder: 1);
+    await notifier.getBackupStatus('user-1');
+    final task = UploadTask(
+      taskId: 'live',
+      url: 'https://example.invalid',
+      filename: 'still.jpg',
+      group: kBackupGroup,
+      metaData: const UploadTaskMetadata(
+        localAssetId: 'live',
+        isLivePhotos: false,
+        livePhotoVideoId: '',
+      ).toJson(stillOnly: true),
+    );
+    updates.add(TaskStatusUpdate(task, TaskStatus.complete, null, '{"id":"photo"}', null, 201));
+    expect(notifier.state.uploadItems['live']!.isFailed, isTrue);
+    expect(notifier.state.uploadItems['live']!.progress, 1);
+    expect(notifier.state.backupCount, 0);
+    expect(notifier.state.remainderCount, 1);
+  });
+
   group('foreground backup counts', () {
     test('still transfer finishes at 100% without completing the motion backup', () async {
       mockCounts(total: 1, remainder: 1);

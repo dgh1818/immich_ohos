@@ -60,6 +60,7 @@ class RecordingBackgroundUploadService extends BackgroundUploadService {
     LocalAsset asset, {
     String group = kBackupGroup,
     int? priority,
+    String? userId,
     Completer<void>? cancellation,
   }) async => UploadTask(taskId: asset.id, url: 'https://example.invalid', filename: asset.name, group: group);
 

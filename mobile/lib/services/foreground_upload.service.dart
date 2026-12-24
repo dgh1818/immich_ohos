@@ -101,11 +101,13 @@ class ForegroundUploadService {
     String userId,
     Completer<void> cancelToken, {
     UploadCallbacks callbacks = const UploadCallbacks(),
+    String? onlyId,
     bool useSequentialUpload = false,
     bool remoteSyncComplete = false,
   }) async {
     final candidates = await _backupRepository.getCandidates(
       userId,
+      onlyId: onlyId,
       applyExternalMatching: true,
       remoteSyncComplete: remoteSyncComplete,
     );
@@ -117,6 +119,10 @@ class ForegroundUploadService {
     final hasWifi = networkCapabilities.isUnmetered;
     _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
 
+    if (onlyId != null && !hasWifi && _shouldRequireWiFi(candidates.first)) {
+      callbacks.onError?.call(onlyId, StaticTranslations.instance.ohos_backup_retry_wifi);
+      return;
+    }
     final videoGuard = _ExternalMediaBackupGuard(_backupRepository, userId, remoteSyncComplete);
     final photoGuard = _ExternalMediaBackupGuard(_backupRepository, userId, remoteSyncComplete, photo: true);
     Future<void> uploadIfStillEligible(LocalAsset asset) async {

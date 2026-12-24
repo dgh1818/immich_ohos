@@ -1676,6 +1676,8 @@
   "ohos_backup_download_failed": "Could not download the original from the gallery.",
   "ohos_backup_file_failed": "Could not read the original photo or video on this device.",
   "ohos_backup_still_exists": "Could not extract the motion video. The still photo is already on the server.",
+  "ohos_backup_retry_wifi": "Your backup settings require Wi-Fi. Connect to Wi-Fi and retry.",
+  "ohos_backup_motion_pending": "The photo is backed up. Its motion video is still pending.",
   "ohos_backup_still_only": "Could not extract the motion video. The still photo was uploaded.",
   "ohos_backup_video_failed": "Motion video upload failed. Please try again.",
   "ohos_backup_read_photo": "Reading the original photo",
