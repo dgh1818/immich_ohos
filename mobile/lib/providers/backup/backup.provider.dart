@@ -110,7 +110,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
   bool _rescanSuspended = false;
 
   final _logger = Logger("BackupNotifier");
-  static const String _ohosBackupTitle = '姝ｅ湪涓婁紶濯掍綋';
+  static const String _ohosBackupTitle = '正在上传媒体';
   static final _ohosUploadLock = BackgroundWorkerLockApi(messageChannelSuffix: 'backupUpload');
   final _ohosUploadProgress = <String, double>{};
 
@@ -182,6 +182,9 @@ class BackupNotifier extends StateNotifier<BackupState> {
     }
     try {
       if ((await _getActiveBackupTasks()).isNotEmpty) {
+        return;
+      }
+      if (!mounted || _cancelToken != null || _ref?.read(syncStatusProvider).isHashing == true) {
         return;
       }
       await _nativeSyncApi.stopBackgroundTransfer();

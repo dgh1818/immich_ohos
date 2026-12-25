@@ -44,6 +44,18 @@ import { ViewIntentApiImpl } from '../plugins/viewintent/ViewIntentApiImpl';
 // import OhosVideoTranscoderPlugin from '../plugins/VideoTranscoder/OhosVideoTranscoderPlugin';
 
 export default class EntryAbility extends FlutterAbility {
+  private transferApi?: MessagesImplBase;
+
+  onForeground(): void {
+    super.onForeground();
+    this.transferApi?.resumeTransfer();
+  }
+
+  onDestroy(): void {
+    this.transferApi?.observeTransfer(false);
+    super.onDestroy();
+  }
+
   private pendingDeepLink: string | null = null;
 
   getFlutterShellArgs(): FlutterShellArgs {
@@ -78,6 +90,9 @@ export default class EntryAbility extends FlutterAbility {
     //this.addPlugin(new HttpSSLOptionsPlugin());
 
     let nativeSyncApiImpl = new MessagesImplBase(super.getAbility().context);
+    this.transferApi?.observeTransfer(false);
+    this.transferApi = nativeSyncApiImpl;
+    nativeSyncApiImpl.observeTransfer(true);
     let localImageApiImpl = new LocalImagesImpl(super.getAbility().context);
     let remoteImageApiImpl = new RemoteImagesImpl(ctx.getApplicationContext());
     let backgroundWorkerApiImpl = new BackgroundWorkerApiImpl(ctx.getApplicationContext());

@@ -27,9 +27,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
-import 'dart:io';
-
 @RoutePage()
 class BackupPage extends ConsumerStatefulWidget {
   const BackupPage({super.key});
@@ -96,14 +93,6 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         backupNotifier.updateSyncing(true);
         syncSuccess = await backupSyncManager.syncRemote();
         backupNotifier.updateSyncing(false);
-      }
-
-      if (Platform.isOhos) {
-        try {
-          await ref.read(nativeSyncApiProvider).startBackgroundTransfer();
-        } catch (_) {
-          // ignore and continue
-        }
       }
 
       await backupNotifier.getBackupStatus(currentUser.id);

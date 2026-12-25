@@ -10,7 +10,7 @@ import { NativeSyncApiOhos, SyncDelta, PlatformAsset, PlatformAlbum, Result, Has
 import { BusinessError } from '@kit.BasicServicesKit';
 import fs from '@ohos.file.fs';
 import { uri, taskpool } from '@kit.ArkTS';
-import { wantAgent, WantAgent } from '@kit.AbilityKit';
+import { wantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import lazy { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -628,7 +628,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
   private ctx?: common.Context;
   private liveNotificationId: number = -1;
   private lastLiveNotificationUpdatedAt: number = 0;
-  private continuousTaskId: number = 0;
+  private continuousTaskId: number = -1;
 
   constructor(context: common.Context) {
     super();
@@ -849,12 +849,106 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       result.error(new FlutterError('BACKGROUND_TASK_UNSUPPORTED_CONTEXT', 'BackgroundTaskError', message));
       return;
     }
-    if (this.liveNotificationId >= 0) {
-      BackgroundWorkerLog.info(`Reusing active background transfer notificationId=${this.liveNotificationId}`);
-      result.success(this.liveNotificationId);
-      return;
-    }
+    this.transfers = this.transfers.then(async () => {
+      this.transferWanted = true;
+      try {
+        result.success(await this.ensureTransfer());
+      } catch (e) {
+        const err = e as BusinessError;
+        BackgroundWorkerLog.error(`DATA_TRANSFER start failed: code=${err.code}, message=${err.message}`);
+        result.error(new FlutterError('BACKGROUND_TRANSFER_FAILED', 'BackgroundTaskError', err.message));
+      }
+    });
+  }
 
+  private transfers: Promise<void> = Promise.resolve();
+  private transferWanted: boolean = false;
+  private suspended: boolean = false;
+  private legacyNotification: boolean = false;
+
+  private cancelled = (event: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+    if (event.id !== this.continuousTaskId) return;
+    BackgroundWorkerLog.error(`DATA_TRANSFER cancelled id=${event.id} reason=${event.reason}`);
+    if (event.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
+        event.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION) {
+      this.transferWanted = false;
+    }
+    this.clearTransfer();
+  };
+
+  private suspend = (event: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
+    if (event.continuousTaskId !== this.continuousTaskId) return;
+    this.suspended = true;
+    BackgroundWorkerLog.error(`DATA_TRANSFER suspended id=${event.continuousTaskId} reason=${event.suspendReason}`);
+  };
+
+  private active = (event: backgroundTaskManager.ContinuousTaskActiveInfo): void => {
+    if (event.id !== this.continuousTaskId) return;
+    this.suspended = false;
+    BackgroundWorkerLog.info(`DATA_TRANSFER active id=${event.id}`);
+  };
+
+  observeTransfer(enable: boolean): void {
+    if (deviceInfo.sdkApiVersion < 20) return;
+    try {
+      if (enable) {
+        backgroundTaskManager.on('continuousTaskCancel', this.cancelled);
+        backgroundTaskManager.on('continuousTaskSuspend', this.suspend);
+        backgroundTaskManager.on('continuousTaskActive', this.active);
+      } else {
+        backgroundTaskManager.off('continuousTaskCancel', this.cancelled);
+        backgroundTaskManager.off('continuousTaskSuspend', this.suspend);
+        backgroundTaskManager.off('continuousTaskActive', this.active);
+      }
+    } catch (e) {
+      BackgroundWorkerLog.warn(`DATA_TRANSFER observers enable=${enable}: ${e}`);
+    }
+  }
+
+  private clearTransfer(): void {
+    this.liveNotificationId = -1;
+    this.continuousTaskId = -1;
+    this.lastLiveNotificationUpdatedAt = 0;
+    this.suspended = false;
+    this.legacyNotification = false;
+  }
+
+  resumeTransfer(): void {
+    this.transfers = this.transfers.then(async () => {
+      if (!this.transferWanted) return;
+      try {
+        await this.ensureTransfer();
+      } catch (e) {
+        BackgroundWorkerLog.error(`DATA_TRANSFER resume failed: ${e}`);
+      }
+    });
+  }
+
+  private async ensureTransfer(): Promise<number> {
+    if (deviceInfo.sdkApiVersion >= 20) {
+      let tasks: backgroundTaskManager.ContinuousTaskInfo[] = [];
+      try {
+        tasks = await backgroundTaskManager.getAllContinuousTasks(this.ctx!, true);
+      } catch (e) {
+        BackgroundWorkerLog.warn(`DATA_TRANSFER query failed: ${e}`);
+        if (this.liveNotificationId >= 0) throw e as Error;
+      }
+      const existing = tasks.find((item: backgroundTaskManager.ContinuousTaskInfo) =>
+        item.abilityName === (this.ctx as common.UIAbilityContext).abilityInfo.name &&
+        item.backgroundModes.includes('dataTransfer'));
+      if (!this.transferWanted) throw new Error('Transfer cancelled by user');
+      if (existing) {
+        this.liveNotificationId = existing.notificationId;
+        this.continuousTaskId = existing.continuousTaskId;
+        this.suspended = existing.suspendState;
+        if (this.suspended) throw new Error('DATA_TRANSFER suspended by system');
+        BackgroundWorkerLog.info(`Reusing DATA_TRANSFER id=${this.continuousTaskId}, notificationId=${this.liveNotificationId}`);
+        return this.liveNotificationId;
+      }
+      this.clearTransfer();
+    } else if (this.liveNotificationId >= 0) {
+      return this.liveNotificationId;
+    }
     const wantAgentInfo: wantAgent.WantAgentInfo = {
       wants: [
         {
@@ -867,76 +961,20 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
     };
 
-    try {
-      BackgroundWorkerLog.info('Requesting WantAgent for background transfer notification');
-      wantAgent.getWantAgent(wantAgentInfo).then((wantAgentObj: WantAgent) => {
-        BackgroundWorkerLog.info(`WantAgent created; requesting DATA_TRANSFER long-running task with sdkApiVersion=${deviceInfo.sdkApiVersion}`);
-        let list: Array<string> = ["dataTransfer"];
-        const failStart = (stage: string, error: Object): void => {
-          const businessError = error as BusinessError;
-          const message = `${stage}: code=${businessError.code}, message=${businessError.message}, error=${String(error)}`;
-          BackgroundWorkerLog.error(message);
-          this.liveNotificationId = -1;
-          result.error(new FlutterError('BACKGROUND_TRANSFER_FAILED', 'BackgroundTaskError', message));
-        };
-        if (deviceInfo.sdkApiVersion >= 21) {
-          try {
-            backgroundTaskManager.startBackgroundRunning(
-              this.ctx!,
-              list,
-              wantAgentObj,
-            ).then((res: backgroundTaskManager.ContinuousTaskNotification) => {
-              BackgroundWorkerLog.info(`startBackgroundRunning resolved, notificationId=${res.notificationId}`);
-              this.liveNotificationId = res.notificationId;
-              if (this.liveNotificationId < 0) {
-                BackgroundWorkerLog.error(`startBackgroundRunning returned invalid notificationId=${this.liveNotificationId}`);
-                this.liveNotificationId = -1;
-                result.error(new FlutterError('BACKGROUND_TRANSFER_INVALID_NOTIFICATION', 'BackgroundTaskError', 'Long-running task returned an invalid notification ID'));
-                return;
-              }
-              this.lastLiveNotificationUpdatedAt = 0;
-              result.success(this.liveNotificationId);
-            }).catch((error: BusinessError) => {
-              failStart('startBackgroundRunning Promise rejected', error);
-            });
-          } catch (error) {
-            failStart('startBackgroundRunning threw synchronously', error as Object);
-          }
-        } else {
-          BackgroundWorkerLog.info('Using callback-style startBackgroundRunning API');
-          try {
-            backgroundTaskManager.startBackgroundRunning(
-              this.ctx!,
-              backgroundTaskManager.BackgroundMode.DATA_TRANSFER,
-              wantAgentObj,
-              (err: BusinessError | undefined) => {
-                if (err) {
-                  failStart('startBackgroundRunning callback failed', err);
-                  return;
-                }
-                this.liveNotificationId = 100;
-                this.lastLiveNotificationUpdatedAt = 0;
-                BackgroundWorkerLog.info('startBackgroundRunning callback succeeded, notificationId=100');
-                result.success(this.liveNotificationId);
-              }
-            );
-          } catch (error) {
-            failStart('startBackgroundRunning threw synchronously', error as Object);
-          }
-        }
-      }).catch((err: BusinessError) => {
-        const message = `wantAgent.getWantAgent rejected: code=${err.code}, message=${err.message}`;
-        BackgroundWorkerLog.error(message);
-        this.liveNotificationId = -1;
-        result.error(new FlutterError('BACKGROUND_TRANSFER_WANT_AGENT_FAILED', 'BackgroundTaskError', message));
-      });
-    } catch (e) {
-      const err = e as BusinessError;
-      const message = `startBackgroundTransfer threw synchronously: code=${err.code}, message=${err.message}`;
-      BackgroundWorkerLog.error(message);
-      this.liveNotificationId = -1;
-      result.error(new FlutterError('BACKGROUND_TRANSFER_FAILED', 'BackgroundTaskError', message));
+    const agent = await wantAgent.getWantAgent(wantAgentInfo);
+    if (deviceInfo.sdkApiVersion >= 12) {
+      const task = await backgroundTaskManager.startBackgroundRunning(this.ctx!, ['dataTransfer'], agent);
+      this.continuousTaskId = task.continuousTaskId ?? -1;
+      this.liveNotificationId = task.notificationId;
+      this.legacyNotification = task.contentType === notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT;
+      BackgroundWorkerLog.info(`DATA_TRANSFER started id=${this.continuousTaskId} notificationId=${task.notificationId} contentType=${task.contentType} slot=${task.slotType}`);
+      if (task.notificationId < 0) throw new Error('Invalid DATA_TRANSFER notification id');
+    } else {
+      await backgroundTaskManager.startBackgroundRunning(this.ctx!, backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent);
+      this.liveNotificationId = 100;
+      this.legacyNotification = true;
     }
+    return this.liveNotificationId;
   }
 
   /**
@@ -944,7 +982,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
    */
   public override async updateBackgroundTransferProgress(progress: number , title: string , fileName: string , result: Result<void>) {
     const targetId = this.liveNotificationId;
-    if (targetId < 0) {
+    if (targetId < 0 || this.suspended) {
       result.success();
       return;
     }
@@ -974,35 +1012,38 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       notificationSlotType:notificationManager.SlotType.OTHER_TYPES
     }
 
+    if (!this.legacyNotification) {
+      request.content = {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
+        systemLiveView: { typeCode: 8, title: title, text: fileName }
+      };
+      request.notificationSlotType = notificationManager.SlotType.LIVE_VIEW;
+    }
     try {
       await notificationManager.publish(request);
-      BackgroundWorkerLog.info(`Background transfer progress notification published: progress=${integerProgress}, notificationId=${targetId}`);
-      result.success();
+      if (!this.legacyNotification) BackgroundWorkerLog.info(`DATA_TRANSFER live progress=${integerProgress} id=${targetId}`);
     } catch (e) {
       const err = e as BusinessError;
-      BackgroundWorkerLog.error(`Publishing background transfer progress failed: code=${err.code}, message=${err.message}`);
-      console.error(`publish live view fail code=${err.code} msg=${err.message}`);
-      result.success();
+      BackgroundWorkerLog.error(`DATA_TRANSFER publish failed id=${targetId} code=${err.code} ${err.message}`);
+      if (targetId === this.liveNotificationId && !this.legacyNotification && err.code === 201) {
+        this.legacyNotification = true;
+      }
     }
+    result.success();
   }
 
   /**
    * 停止长时任务
    */
   public override async stopBackgroundTransfer(result: Result<void>) {
-    if (!this.ctx) {
-      BackgroundWorkerLog.warn('stopBackgroundTransfer: native context is null; clearing local task state');
-      this.liveNotificationId = -1;
-      this.lastLiveNotificationUpdatedAt = 0;
-      this.continuousTaskId = 0;
-      result.success();
-      return;
-    }
-    if (!this.isUiContext(this.ctx)) {
-      BackgroundWorkerLog.info('stopBackgroundTransfer skipped: current context is not a UIAbility');
-      this.liveNotificationId = -1;
-      this.lastLiveNotificationUpdatedAt = 0;
-      this.continuousTaskId = 0;
+    this.transfers = this.transfers.then(() => this.stopTransfer(result)).catch((e: Error) => {
+      BackgroundWorkerLog.error(`DATA_TRANSFER stop failed: ${e}`);
+      result.error(e);
+    });
+  }
+
+  private async stopTransfer(result: Result<void>): Promise<void> {
+    if (!this.ctx || !this.isUiContext(this.ctx)) {
       result.success();
       return;
     }
@@ -1031,18 +1072,15 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       result.success();
       return;
     }
-    BackgroundWorkerLog.info(`stopBackgroundTransfer requested, notificationId=${this.liveNotificationId}`);
-
-    try {
-      if (this.liveNotificationId >= 0) {
-        await notificationManager.cancel(this.liveNotificationId);
-      }
-    } catch (cancelErr) {
-      const err = cancelErr as BusinessError;
-      BackgroundWorkerLog.warn(`Cancelling transfer notification failed: code=${err.code}, message=${err.message}`);
-      console.error(`cancel notification fail code=${err.code} msg=${err.message}`);
+    const wasRequested = this.transferWanted || this.liveNotificationId >= 0;
+    this.transferWanted = false;
+    if (!wasRequested) {
+      fs.closeSync(lock);
+      fs.closeSync(pairingLock);
+      result.success();
+      return;
     }
-
+    BackgroundWorkerLog.info(`stopBackgroundTransfer requested, notificationId=${this.liveNotificationId}`);
     try {
       await backgroundTaskManager.stopBackgroundRunning(this.ctx);
       BackgroundWorkerLog.info('backgroundTaskManager.stopBackgroundRunning completed');
@@ -1056,9 +1094,7 @@ export class MessagesImplBase extends NativeSyncApiOhos {
       if (pairingLock) {
         fs.closeSync(pairingLock);
       }
-      this.liveNotificationId = -1;
-      this.lastLiveNotificationUpdatedAt = 0;
-      this.continuousTaskId = 0;
+      this.clearTransfer();
     }
     result.success();
   }
