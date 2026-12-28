@@ -1724,7 +1724,7 @@
   "ohos_pair_syncing": "Syncing server assets…",
   "ohos_pair_title": "Pair moving photos",
   "ohos_pair_unknown_duration": "Videos skipped because their duration is unavailable",
-  "ohos_updates_fork_body": "Background backup now recovers interrupted tasks and updates progress notifications. The timeline prioritizes visible local and remote thumbnails. Recent updates added JPEG XL support and fixed backup counts and automatic startup. Live photos use high quality first within three minutes of capture and fast mode first otherwise. Each mode has a 20-second limit before fallback. You can see the countdown and retry missing videos.",
+  "ohos_updates_fork_body": "Fixed an issue where the connection check succeeded but the app could not fetch the server version if discovery failed. The app now keeps an explicit /api path or a custom API path returned by the server.",
   "ohos_updates_fork_title": "What's new in this OHOS build",
   "ohos_updates_upstream_body": "Pin your favorite albums for quick access. The app also handles sync reset requests from the server.",
   "ohos_updates_upstream_title": "Upstream v4.0.0",

@@ -23,6 +23,41 @@ void main() {
   }
 
   group('resolveEndpoint', () {
+    for (final (input, discovery, expected) in [
+      ('', Response('', 404), '/api'),
+      ('/', Response('<html>', 200), '/api'),
+      ('/api/', Response('', 404), '/api'),
+      ('/photos', Response('', 404), '/photos/api'),
+      ('', Response('{"api":{"endpoint":"/api"}}', 200), '/api'),
+      ('', Response('{"api":{"endpoint":"/gateway/"}}', 200), '/gateway'),
+      ('', Response('{"api":{}}', 200), '/api'),
+    ]) {
+      test(
+        'ping and version use $expected for "$input" with discovery ${discovery.statusCode} ${discovery.body}',
+        () async {
+          const origin = 'http://immich.test:2283';
+          final discoveryPath = '${input.replaceFirst(RegExp(r'/+$'), '')}/.well-known/immich';
+          final responses = {
+            discoveryPath: discovery,
+            '$expected/server/ping': Response('{"res":"pong"}', 200),
+            '$expected/server/version': Response('{"major":4,"minor":0,"patch":1}', 200),
+          };
+          final paths = <String>[];
+          NetworkRepository.client = MockClient((request) async {
+            paths.add(request.url.path);
+            return responses[request.url.path] ?? Response('', 404);
+          });
+
+          final api = ApiService();
+          api.setEndpoint(await api.resolveEndpoint('$origin$input'));
+          final version = await api.serverInfoApi.getServerVersion();
+          expect(paths, responses.keys);
+          expect(version?.patch_, 1);
+          expect(version?.featureLevel, 0);
+        },
+      );
+    }
+
     test('Should use https when the server redirects http to https', () async {
       redirect('http://immich.test', 'https://immich.test');
 

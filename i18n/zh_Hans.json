@@ -1693,7 +1693,7 @@
   "ohos_pair_syncing": "正在同步服务器资产…",
   "ohos_pair_title": "动态照片配对",
   "ohos_pair_unknown_duration": "因无法获取时长而跳过的视频",
-  "ohos_updates_fork_body": "改进后台备份的恢复和进度通知。快速滑动时优先加载屏幕内的本地和远程缩略图，减少空白等待。近期还新增了 JPEG XL 支持，修复了备份统计和自动启动问题。动态照片拍摄未满 3 分钟优先使用高质量模式，其他照片优先使用快速模式。失败时自动切换模式，每种模式最多等待 20 秒。可查看倒计时并重试补传视频。",
+  "ohos_updates_fork_body": "修复服务器自动发现失败时，连接检测通过却无法获取服务器版本的问题。手动填写的 /api 和服务器指定的自定义接口路径也会正确保留。",
   "ohos_updates_fork_title": "本次 OHOS 更新",
   "ohos_updates_upstream_body": "可以将常用相册置顶。客户端也已适配新版同步协议，支持处理服务器发出的同步重置请求。",
   "ohos_updates_upstream_title": "上游 v4.0.0 更新",

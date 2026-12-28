@@ -127,17 +127,19 @@ class ApiService {
       url = normalizeServerUrl(wellKnownEndpoint);
     }
 
+    // Keep an explicit discovery result intact. Only infer /api when discovery failed.
+    if (wellKnownEndpoint.isEmpty && !Uri.parse(url).path.endsWith('/api')) {
+      url = '$url/api';
+    }
+
     if (!await _isEndpointAvailable(url)) {
       throw ApiException(503, "Server is not reachable");
     }
 
-    // Otherwise, assume the URL provided is the api endpoint
     return url;
   }
 
-  Future<bool> _isEndpointAvailable(String serverUrl) async {
-    final endpoint = serverUrl.endsWith('/api') ? serverUrl : '$serverUrl/api';
-
+  Future<bool> _isEndpointAvailable(String endpoint) async {
     // Probe with a throwaway client so the shared client keeps pointing at the active endpoint
     final probeClient = ApiClient(basePath: endpoint)..client = NetworkRepository.client;
 
@@ -169,7 +171,7 @@ class ApiService {
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        final endpoint = data['api']['endpoint'].toString();
+        final endpoint = (data['api']['endpoint'] as String).trim();
 
         if (endpoint.startsWith('/')) {
           // Full URL is relative to base
